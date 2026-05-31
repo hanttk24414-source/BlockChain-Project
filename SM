@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20; // Nâng lên 0.8.20 để tương thích hoàn hảo với OpenZeppelin v5.x
+
+import "https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.0.2/contracts/utils/cryptography/ECDSA.sol";
+import "https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.0.2/contracts/utils/cryptography/MessageHashUtils.sol";
+
+contract SupplyChain {
+    using ECDSA for bytes32;
+
+    // Smart Contract owner will be the person who deploys the contract only he can authorize various roles like Delivereder, Manufacturer,etc
+    address public Admin;
+
+    // note this constructor will be called when smart contract will be deployed on blockchain
+    constructor() {
+        Admin = msg.sender;
+    }
+
+    // modifier to make sure only the owner is using the function
+    modifier onlyByOwner() {
+        require(msg.sender == Admin, "Only Admin can call");
+        _;
+    }
+
+    // Trang thai qua trinh
+    enum STAGE {
+        Created,
+        Produced,
+        Inspected,
+        InTransit,
+        Delivered,
+        Sold,
+        Recalled
+    }
+
+    // Đếm các đơn vị
+    uint256 public lothuocCtr = 0;
+    uint256 public nsxCtr = 0;
+    uint256 public dvkdCtr = 0;
+    uint256 public dvvcCtr = 0;
+    uint256 public ntCtr = 0;
+
+    // Cau truc lo hang
+    struct lothuoc {
+        uint256 id; 
+        string ten; 
+        string mota; 
+        uint256 nhasanxuat; 
+        uint256 donvikiemdinh; 
+        uint256 donvivanchuyen; 
+        uint256 nhathuoc;
+        string malo;
+        STAGE stage;
+    }
+
+    // Tạo mã lô
+    function taoMaLo(
+    string memory _tenLo,
+    string memory _ngay
+)
+internal
+pure
+returns (string memory)
+{
+    return string(
+        abi.encodePacked(
+            _tenLo,
+            "-",
+            _ngay
+        )
+    );
+}
+
+    // Cau truc lich su lo hang
+    struct LichSu {
+        STAGE stage;
+        uint256 timestamp;
+        address updatedBy;
+        string note;
+    }
+
+    // Lưu các lô hàng vào blockchain
+    mapping(uint256 => lothuoc) public lothuochoanthanh;
+
+    // Luu cac lich su lo hang vao blockchain
+    mapping(uint256 => LichSu[]) public lichsulothuoc;
+
+    // Hiển thị trạng thái bằng tiếng Việt
+    function showStage(uint256 _lothuocid) public view returns (string memory) {
+        require(lothuocCtr > 0, "No batch created yet");
+
+        if (lothuochoanthanh[_lothuocid].stage == STAGE.Created)
+            return "Da tao lo hang";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.Produced)
+            return "Da san xuat, thu hoach";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.Inspected)
+            return "Da kiem dinh";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.InTransit)
+            return "Dang van chuyen";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.Delivered)
+            return "Nha ban le da nhan hang";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.Sold)
+            return "Lo hang da xuat kho";
+        else if (lothuochoanthanh[_lothuocid].stage == STAGE.Recalled)
+            return "Lo hang da bi thu hoi";
+        return "Khong xac dinh";
+    }
+
+    // Cấu trúc định danh các Actor
+    struct nhasanxuat {
+        address addr;
+        uint256 id; 
+        string name; 
+        string place; 
+    }
+    mapping(uint256 => nhasanxuat) public NSX;
+
+    struct donvikiemdinh {
+        address addr;
+        uint256 id; 
+        string name; 
+        string place; 
+    }
+    mapping(uint256 => donvikiemdinh) public DVKD;
+
+    struct donvivanchuyen {
+        address addr;
+        uint256 id; 
+        string name; 
+        string place; 
+    }
+    mapping(uint256 => donvivanchuyen) public DVVC;
+
+    struct nhathuoc {
+        address addr;
+        uint256 id; 
+        string name; 
+        string place; 
+    }
+    mapping(uint256 => nhathuoc) public NT;
+
+    // ====================== CẤP QUYỀN TỪ ADMIN ======================
+    function addNSX(address _address, string memory _name, string memory _place) public onlyByOwner {
+        nsxCtr++;
+        NSX[nsxCtr] = nhasanxuat(_address, nsxCtr, _name, _place);
+    }
+
+    function addDVKD(address _address, string memory _name, string memory _place) public onlyByOwner {
+        dvkdCtr++;
+        DVKD[dvkdCtr] = donvikiemdinh(_address, dvkdCtr, _name, _place);
+    }
+
+    function addDVVC(address _address, string memory _name, string memory _place) public onlyByOwner {
+        dvvcCtr++;
+        DVVC[dvvcCtr] = donvivanchuyen(_address, dvvcCtr, _name, _place);
+    }
+
+    function addNhaThuoc(address _address, string memory _name, string memory _place) public onlyByOwner {
+        ntCtr++;
+        NT[ntCtr] = nhathuoc
+(_address, ntCtr, _name, _place);
+    }
+
+    // ====================== HÀM TÌM KIẾM NỘI BỘ ======================
+    function findNSX(address _address) private view returns (uint256) {
+        require(nsxCtr > 0);
+        for (uint256 i = 1; i <= nsxCtr; i++) {
+            if (NSX[i].addr == _address) return NSX[i].id;
+        }
+        return 0;
+    }
+
+    function findDVKD(address _address) private view returns (uint256) {
+        require(dvkdCtr > 0);
+        for (uint256 i = 1; i <= dvkdCtr; i++) {
+            if (DVKD[i].addr == _address) return DVKD[i].id;
+        }
+        return 0;
+    }
+
+    
+    function findDVVC(address _address) private view returns (uint256) {
+        require(dvvcCtr > 0);
+        for (uint256 i = 1; i <= dvvcCtr; i++) {
+            if (DVVC[i].addr == _address) return DVVC[i].id;
+        }
+        return 0;
+    }
+
+    function findNT(address _address) private view returns (uint256) {
+        require(ntCtr > 0);
+        for (uint256 i = 1; i <= ntCtr; i++) {
+            if (NT[i].addr == _address) return NT[i].id;
+        }
+        return 0;
+    }
+
+    // ====================== QUY TRÌNH CHUỖI CUNG ỨNG ======================
+
+    // 1. Khởi tạo lô hàng mới
+    function themlothuoc(
+        string memory _name,
+        string memory _description,
+        string memory _tenlo,
+        string memory _ngay
+        ) public onlyByOwner {
+        require((nsxCtr > 0) && (dvkdCtr > 0) && (dvvcCtr > 0) && (ntCtr > 0), "Thieu doi tac trong chuoi");
+        lothuocCtr++;
+
+        string memory _malo = taoMaLo(
+        _tenlo,
+        _ngay
+    );
+
+        lothuochoanthanh[lothuocCtr] = lothuoc(
+            lothuocCtr,
+            _name,
+            _description,
+            0,
+            0,
+            0,
+            0,
+            _malo,
+            STAGE.Created
+        );
+
+    
+        themLichSu(lothuocCtr, STAGE.Created, "Don hang da duoc tao");
+    }
+
+    // 2. Nhà sản xuất cung ứng nông sản thô
+    function NSXsupply(uint256 _lothuocid) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        uint256 _id = findNSX(msg.sender);
+        require(_id > 0, "Khong phai NSX hop le");
+        require(lothuochoanthanh[_lothuocid].stage == STAGE.Created, "Sai giai doan");
+
+        lothuochoanthanh[_lothuocid].nhasanxuat = _id;
+        lothuochoanthanh[_lothuocid].stage = STAGE.Produced;
+
+        themLichSu(_lothuocid, STAGE.Produced, "Da san xuat, thu hoach");
+    }
+
+    // 3. QUY TRÌNH KIỂM ĐỊNH (CÓ ÁP DỤNG CHỮ KÝ SỐ ĐỂ XÁC THỰC)
+    function Kiemdinh(
+        uint256 _lothuocid,
+        bool _passed,
+        bytes memory _signature  //Nạp chuỗi chữ ký số từ ví của DVKD
+    ) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        require(lothuochoanthanh[_lothuocid].stage == STAGE.Produced, "Yeu cau hang phai o giai doan Produced");
+
+         //Tự động gom thông số và băm toán học để kiểm tra chữ ký
+        bytes32 messageHash = keccak256(abi.encodePacked(_lothuocid, _passed));
+        bytes32 ethSignedMessageHash = MessageHashUtils.toEthSignedMessageHash(messageHash);
+        
+        // Giải mã chữ ký tìm địa chỉ ví thực tế đã ký
+        address signer = ECDSA.recover(ethSignedMessageHash, _signature);
+        require(signer == msg.sender, "Chu ky so khong hop le hoac bi gia mao");
+    
+        //Tìm DVKD dựa trên người ký
+        uint256 _id = findDVKD(signer);
+        require(_id > 0, "Ban khong co quyen kiem dinh lo hang nay");
+
+        lothuochoanthanh[_lothuocid].donvikiemdinh = _id;
+
+        if (_passed) {
+            lothuochoanthanh[_lothuocid].stage = STAGE.Inspected;
+            themLichSu(_lothuocid, STAGE.Inspected, "Lo hang dat kiem dinh (Chu ky so Verified)");
+        } else {
+            lothuochoanthanh[_lothuocid].stage = STAGE.Recalled;
+            themLichSu(_lothuocid, STAGE.Recalled, "Lo hang khong dat kiem dinh (Chu ky so Verified)");
+        }
+    }
+
+    // 4. Đơn vị Logistics vận chuyển hàng đi
+    function Vanchuyen(uint256 _lothuocid) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        uint256 _id = findDVVC(msg.sender);
+        require(_id > 0, "Khong phai DVVC hop le");
+        require(lothuochoanthanh[_lothuocid].stage == STAGE.Inspected, "Yeu cau hang da dat kiem dinh");
+
+        lothuochoanthanh[_lothuocid].donvivanchuyen = _id;
+        lothuochoanthanh[_lothuocid].stage = STAGE.InTransit;
+
+        themLichSu(_lothuocid, STAGE.InTransit, "Dang van chuyen");
+    }
+
+    // 5. Nhà bán lẻ tiếp nhận hàng tại kho siêu thị
+    function NTnhanhang(uint256 _lothuocid) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        uint256 _id = findNT(msg.sender);
+        require(_id > 0, "Khong phai NT hop le");
+        require(lothuochoanthanh[_lothuocid].stage == STAGE.InTransit, "Hang chua duoc xuat kho van chuyen");
+
+        lothuochoanthanh[_lothuocid].nhathuoc
+ = _id;
+        lothuochoanthanh[_lothuocid].stage = STAGE.Delivered;
+
+        themLichSu(_lothuocid, STAGE.Delivered, "Nha ban le da nhan hang");
+    }
+
+    // 6. Bán lẻ/Xuất kho tiêu dùng
+    function banhang(uint256 _lothuocid) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        uint256 _id = findNT(msg.sender);
+        require(_id > 0, "Khong phai NT hop le");
+        require(_id == lothuochoanthanh[_lothuocid].nhathuoc
+, "Khong dung nha ban le tiep nhan ban dau");
+        require(lothuochoanthanh[_lothuocid].stage == STAGE.Delivered, "Hang chua nhan ve kho");
+
+        lothuochoanthanh[_lothuocid].stage = STAGE.Sold;
+        themLichSu(_lothuocid, STAGE.Sold, "Nha ban le da xuat kho don hang nay");
+    }
+
+    // 7. THU HỒI KHẨN CẤP (CÓ ÁP DỤNG CHỮ KÝ SỐ + BẮT BUỘC LÝ DO RÕ RÀNG)
+    function Recalllothuoc(
+        uint256 _lothuocid,
+        string memory _reason,
+        bytes memory _signature // Nạp chuỗi chữ ký số xác thực biên bản hủy hàng
+    ) public {
+        require(_lothuocid > 0 && _lothuocid <= lothuocCtr, "Lo hang khong ton tai");
+        require(lothuochoanthanh[_lothuocid].stage != STAGE.Recalled, "Lo hang da trong trang thai recall");
+
+        // Ép buộc người dùng giải trình lý do rõ ràng để chống recall phá hoại vô lý
+        require(bytes(_reason).length >= 10, "Ly do recall qua ngan, vui long giai trinh chi tiet");
+
+        // Tự động gom gói dữ liệu và băm cục bộ để kiểm chứng mật mã
+        bytes32 messageHash = keccak256(abi.encodePacked(_lothuocid, _reason));
+        bytes32 ethSignedMessageHash = MessageHashUtils.toEthSignedMessageHash(messageHash);
+        
+        // Trích xuất chiếc ví thực tế đứng sau ký biên bản này
+        address signer = ECDSA.recover(ethSignedMessageHash, _signature);
+        require(signer == msg.sender, unicode"Chữ ký số xác thực lý do Recall không đúng");
+
+        // Đảm bảo người ký phải sở hữu quyền hợp lệ trong mạng lưới
+        require(
+            findDVKD(msg.sender) > 0 ||
+            findDVVC(msg.sender) > 0 ||
+            findNT(msg.sender) > 0,
+            "Vi nay khong co quyen recall lo hang"
+        );
+
+        lothuochoanthanh[_lothuocid].stage = STAGE.Recalled;
+        themLichSu(_lothuocid, STAGE.Recalled, _reason);
+    }
+
+    // ====================== QUẢN LÝ LỊCH SỬ NỘI BỘ ======================
+    event CapNhatTrangThai(
+        uint256 lothuocId,
+        STAGE stage,
+        address updatedBy,
+        uint256 timestamp,
+        string note
+    );
+
+    function themLichSu(uint256 _lothuocid, STAGE _stage, string memory _note) internal {
+        lichsulothuoc[_lothuocid].push(
+            LichSu({
+                stage: _stage,
+                timestamp: block.timestamp,
+                updatedBy: msg.sender,
+                note: _note
+            })
+        );
+
+        emit CapNhatTrangThai(_lothuocid, _stage, msg.sender, block.timestamp, _note);
+    }
+
+    // ====================== HÀM VIEW PHỤ TRỢ (DÙNG ĐỂ frontend/backend TỰ TÍNH NHANH MÃ BĂM) ======================
+    
+    function getKiemdinhHash(uint256 _lothuocid, bool _passed) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(_lothuocid, _passed));
+    }
+
+    function getRecallHash(uint256 _lothuocid, string memory _reason) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(_lothuocid, _reason));
+    }
+  
+}
