@@ -14,6 +14,7 @@ STATUS_FUNCTIONS = {
     "Delivered": "nhaThuocNhanHang",
     "Sold": "banHang",
     "Recalled": "thuHoiLoThuoc",
+    "Cancelled": "huyLoThuoc",
 }
 
 STAGE_TEXT = {
@@ -34,6 +35,57 @@ RECALL_ROLE_BY_STAGE = {
     4: "pharmacy",
     5: "pharmacy",
 }
+
+COUNTER_FIELDS = (
+    "loThuoc",
+    "nhaSanXuat",
+    "donViKiemDinh",
+    "donViVanChuyen",
+    "nhaThuoc",
+)
+
+REQUIRED_SYSTEM_COUNTERS = (
+    "nhaSanXuat",
+    "donViKiemDinh",
+    "donViVanChuyen",
+    "nhaThuoc",
+)
+
+ROLE_ADD_FUNCTIONS = {
+    "manufacturer": "themNhaSanXuat",
+    "inspector": "themDonViKiemDinh",
+    "logistics": "themDonViVanChuyen",
+    "pharmacy": "themNhaThuoc",
+}
+
+ROLE_REVOKE_FUNCTIONS = {
+    "manufacturer": "thuHoiRoleNhaSanXuat",
+    "inspector": "thuHoiRoleDonViKiemDinh",
+    "logistics": "thuHoiRoleDonViVanChuyen",
+    "pharmacy": "thuHoiRoleNhaThuoc",
+}
+
+ROLE_ACTIVATE_FUNCTIONS = {
+    "manufacturer": "kichHoatLaiRoleNhaSanXuat",
+    "inspector": "kichHoatLaiRoleDonViKiemDinh",
+    "logistics": "kichHoatLaiRoleDonViVanChuyen",
+    "pharmacy": "kichHoatLaiRoleNhaThuoc",
+}
+
+FAILED_QUALITY_STATUSES = {
+    "failed",
+    "fail",
+    "rejected",
+    "khong dat",
+    "khong_dat",
+}
+
+DEFAULT_RECALL_REASON = "Recalled by TraceMed"
+DEFAULT_CANCEL_REASON = "Cancelled by manufacturer"
+DEFAULT_ROLE_REVOKE_REASON = "Role revoked by admin"
+MIN_RECALL_REASON_LENGTH = 10
+MIN_CANCEL_REASON_LENGTH = 5
+MIN_ROLE_REVOKE_REASON_LENGTH = 5
 
 
 class BlockchainConfigError(Exception):
@@ -219,6 +271,7 @@ class BlockchainService:
 
     def create_batch(self, name, description="", batch_number="", manufacture_date=""):
         contract = self.get_contract()
+        self.ensure_system_roles_ready(contract)
         lot_name = batch_number or name
         receipt = self.send_transaction(
             contract.functions.taoLoThuoc(lot_name),
@@ -229,6 +282,47 @@ class BlockchainService:
         payload["description"] = description
         payload["batch_number"] = batch_number
         payload["manufacture_date"] = manufacture_date
+        return payload
+
+    def receipt_summary(self, receipt):
+        return {
+            "tx_hash": receipt.transactionHash.hex(),
+            "block_number": receipt.blockNumber,
+            "status": receipt.status,
+        }
+
+    def add_role_wallet(self, role, wallet_address):
+        contract = self.get_contract()
+        function_name = _role_function_name(role, ROLE_ADD_FUNCTIONS)
+        wallet = Web3.to_checksum_address(wallet_address)
+        function_call = getattr(contract.functions, function_name)(wallet)
+        receipt = self.send_transaction(function_call, role="admin")
+        payload = self.receipt_summary(receipt)
+        payload.update({"role": role, "wallet": wallet})
+        return payload
+
+    def revoke_role(self, role, role_id, reason=""):
+        contract = self.get_contract()
+        function_name = _role_function_name(role, ROLE_REVOKE_FUNCTIONS)
+        reason = _normalize_reason(
+            reason,
+            DEFAULT_ROLE_REVOKE_REASON,
+            MIN_ROLE_REVOKE_REASON_LENGTH,
+            "role revoke reason",
+        )
+        function_call = getattr(contract.functions, function_name)(int(role_id), reason)
+        receipt = self.send_transaction(function_call, role="admin")
+        payload = self.receipt_summary(receipt)
+        payload.update({"role": role, "role_id": int(role_id), "reason": reason})
+        return payload
+
+    def activate_role(self, role, role_id):
+        contract = self.get_contract()
+        function_name = _role_function_name(role, ROLE_ACTIVATE_FUNCTIONS)
+        function_call = getattr(contract.functions, function_name)(int(role_id))
+        receipt = self.send_transaction(function_call, role="admin")
+        payload = self.receipt_summary(receipt)
+        payload.update({"role": role, "role_id": int(role_id)})
         return payload
 
     def produce_batch(self, contract_lothuoc_id):
@@ -283,6 +377,12 @@ class BlockchainService:
     def recall_batch(self, contract_lothuoc_id, reason, signature=b""):
         contract = self.get_contract()
         role = self._recall_role(contract_lothuoc_id)
+        reason = _normalize_reason(
+            reason,
+            DEFAULT_RECALL_REASON,
+            MIN_RECALL_REASON_LENGTH,
+            "recall reason",
+        )
         signature_bytes = (
             self.sign_recall_message(contract_lothuoc_id, reason, role)
             if not signature
@@ -295,6 +395,20 @@ class BlockchainService:
                 signature_bytes,
             ),
             role=role,
+        )
+        return self.receipt_payload(receipt)
+
+    def cancel_batch(self, contract_lothuoc_id, reason=""):
+        contract = self.get_contract()
+        reason = _normalize_reason(
+            reason,
+            DEFAULT_CANCEL_REASON,
+            MIN_CANCEL_REASON_LENGTH,
+            "cancel reason",
+        )
+        receipt = self.send_transaction(
+            contract.functions.huyLoThuoc(int(contract_lothuoc_id), reason),
+            role="manufacturer",
         )
         return self.receipt_payload(receipt)
 
@@ -326,34 +440,76 @@ class BlockchainService:
             "stage_text": stage_to_text(stage),
         }
 
+    def get_counters(self, contract=None):
+        contract = contract or self.get_contract()
+        values = contract.functions.counter().call()
+        return {
+            field: int(values[index])
+            for index, field in enumerate(COUNTER_FIELDS)
+        }
+
+    def role_readiness(self, contract=None):
+        counters = self.get_counters(contract)
+        missing_roles = [
+            field for field in REQUIRED_SYSTEM_COUNTERS
+            if counters.get(field, 0) <= 0
+        ]
+        return {
+            "roles_ready": not missing_roles,
+            "missing_roles": missing_roles,
+            "counters": counters,
+        }
+
+    def ensure_system_roles_ready(self, contract=None):
+        readiness = self.role_readiness(contract)
+        if readiness["roles_ready"]:
+            return readiness
+
+        missing = ", ".join(readiness["missing_roles"])
+        raise BlockchainTransactionError(
+            f"Blockchain system roles are not ready: missing {missing}"
+        )
+
     def get_stage_text(self, contract_lothuoc_id):
         return self.get_batch(contract_lothuoc_id)["stage_text"]
 
     def get_history(self, contract_lothuoc_id, from_block=0, to_block="latest"):
+        events = self.get_status_events(from_block, to_block)
+        history = []
+        for event in events:
+            if int(event.get("lot_id")) != int(contract_lothuoc_id):
+                continue
+            history.append(event)
+        return history
+
+    def get_status_events(self, from_block=0, to_block="latest"):
         contract = self.get_contract()
         events = contract.events.CapNhatTrangThai().get_logs(
             from_block=from_block,
             to_block=to_block,
         )
-        history = []
-        for event in events:
-            args = event["args"]
-            if int(args.get("idLoThuoc")) != int(contract_lothuoc_id):
-                continue
-            stage = args.get("giaiDoan")
-            history.append({
-                "lot_id": args.get("idLoThuoc"),
-                "stage": stage,
-                "stage_text": stage_to_text(stage),
-                "updated_by": args.get("nguoiCapNhat"),
-                "timestamp": args.get("thoiGian"),
-                "note": args.get("ghiChu"),
-                "tx_hash": event.get("transactionHash").hex()
-                if event.get("transactionHash")
-                else None,
-                "block_number": event.get("blockNumber"),
-            })
-        return history
+        return [self.status_event_payload(event) for event in events]
+
+    def status_event_payload(self, event):
+        args = event.get("args", {})
+        stage = args.get("giaiDoan")
+        lot_id = args.get("idLoThuoc")
+        return {
+            "event_name": event.get("event") or "CapNhatTrangThai",
+            "lot_id": int(lot_id) if lot_id is not None else None,
+            "blockchain_lot_id": int(lot_id) if lot_id is not None else None,
+            "stage": int(stage) if stage is not None else None,
+            "stage_text": stage_to_text(stage),
+            "updated_by": args.get("nguoiCapNhat"),
+            "chain_timestamp": args.get("thoiGian"),
+            "timestamp": args.get("thoiGian"),
+            "note": args.get("ghiChu"),
+            "tx_hash": _hex_value(event.get("transactionHash")),
+            "block_number": event.get("blockNumber"),
+            "block_hash": _hex_value(event.get("blockHash")),
+            "log_index": event.get("logIndex"),
+            "transaction_index": event.get("transactionIndex"),
+        }
 
     def status(self):
         configured = bool(
@@ -381,6 +537,11 @@ class BlockchainService:
             return payload
 
         payload["connected"] = True
+        try:
+            payload.update(self.role_readiness())
+        except Exception as exc:
+            payload["roles_ready"] = False
+            payload["role_readiness_error"] = str(exc)
         return payload
 
 
@@ -410,84 +571,35 @@ def _decode_hex_bytes(value):
         ) from exc
 
 
-def _client():
-    service = BlockchainService()
-    contract = service.get_contract()
-    account = service.get_account()
-    return service.web3, contract, account
+def _hex_value(value):
+    if value is None:
+        return None
+    if hasattr(value, "hex"):
+        return value.hex()
+    return str(value)
 
 
-def _send_transaction(function_call):
-    service = BlockchainService()
-    service.get_contract()
-    return service.send_transaction(function_call)
+def _normalize_reason(value, default, min_length, label):
+    reason = str(value or "").strip() or default
+    if len(reason) < min_length:
+        raise BlockchainConfigError(
+            f"{label} must be at least {min_length} characters"
+        )
+    return reason
 
 
-def _receipt_payload(receipt, contract):
-    events = contract.events.CapNhatTrangThai().process_receipt(receipt)
-    first_event_args = events[0]["args"] if events else {}
-    stage = first_event_args.get("giaiDoan")
-    lot_id = first_event_args.get("idLoThuoc")
-    return {
-        "tx_hash": receipt.transactionHash.hex(),
-        "block_number": receipt.blockNumber,
-        "lot_id": lot_id,
-        "stage": stage,
-        "stage_text": stage_to_text(stage),
-    }
+def _role_function_name(role, mapping):
+    role_key = str(role or "").strip().lower()
+    function_name = mapping.get(role_key)
+    if not function_name:
+        valid_roles = ", ".join(sorted(mapping))
+        raise BlockchainConfigError(f"Invalid role. Use one of: {valid_roles}")
+    return function_name
 
 
-def create_batch(name, description="", batch_number="", manufacture_date=""):
-    return BlockchainService().create_batch(
-        name=name,
-        description=description,
-        batch_number=batch_number,
-        manufacture_date=manufacture_date,
-    )
-
-
-def produce_batch(contract_lothuoc_id):
-    return BlockchainService().produce_batch(contract_lothuoc_id)
-
-
-def inspect_batch(contract_lothuoc_id, passed, signature=b""):
-    return BlockchainService().inspect_batch(contract_lothuoc_id, passed, signature)
-
-
-def update_logistics(contract_lothuoc_id):
-    return BlockchainService().update_logistics(contract_lothuoc_id)
-
-
-def receive_at_pharmacy(contract_lothuoc_id):
-    return BlockchainService().receive_at_pharmacy(contract_lothuoc_id)
-
-
-def sell_batch(contract_lothuoc_id):
-    return BlockchainService().sell_batch(contract_lothuoc_id)
-
-
-def recall_batch(contract_lothuoc_id, reason, signature=b""):
-    return BlockchainService().recall_batch(contract_lothuoc_id, reason, signature)
-
-
-def flag_temperature_breach(contract_lothuoc_id, reason, signature=b""):
-    return BlockchainService().flag_temperature_breach(
-        contract_lothuoc_id,
-        reason,
-        signature,
-    )
-
-
-def get_stage_text(contract_lothuoc_id):
-    return BlockchainService().get_stage_text(contract_lothuoc_id)
-
-
-def get_history(contract_lothuoc_id, from_block=0, to_block="latest"):
-    return BlockchainService().get_history(contract_lothuoc_id, from_block, to_block)
-
-
-def create_lot_on_chain(medicine):
-    return create_batch(
+def create_lot_on_chain(medicine, blockchain_service=None):
+    service = blockchain_service or BlockchainService()
+    return service.create_batch(
         name=medicine.get("name", ""),
         description=medicine.get("description", ""),
         batch_number=medicine.get("batch_number", ""),
@@ -495,7 +607,8 @@ def create_lot_on_chain(medicine):
     )
 
 
-def record_status_on_chain(medicine, record):
+def record_status_on_chain(medicine, record, blockchain_service=None):
+    service = blockchain_service or BlockchainService()
     status = record.get("status")
     lot_id = medicine.get("blockchain_lot_id") or record.get("blockchain_lot_id")
     if lot_id is None and str(record.get("batch_number", "")).isdigit():
@@ -505,25 +618,21 @@ def record_status_on_chain(medicine, record):
 
     lot_id = int(lot_id)
     if status == "Produced":
-        return produce_batch(lot_id)
+        return service.produce_batch(lot_id)
     if status == "Inspected":
         quality_status = str(record.get("quality_status") or "").lower()
-        passed = quality_status not in {"failed", "fail", "rejected", "khong dat", "khong_dat"}
-        return inspect_batch(lot_id, passed, record.get("blockchain_signature"))
+        passed = quality_status.strip() not in FAILED_QUALITY_STATUSES
+        return service.inspect_batch(lot_id, passed, record.get("blockchain_signature"))
     if status == "InTransit":
-        return update_logistics(lot_id)
+        return service.update_logistics(lot_id)
     if status == "Delivered":
-        return receive_at_pharmacy(lot_id)
+        return service.receive_at_pharmacy(lot_id)
     if status == "Sold":
-        return sell_batch(lot_id)
+        return service.sell_batch(lot_id)
     if status == "Recalled":
-        reason = record.get("note") or "Recalled"
-        return recall_batch(lot_id, reason, record.get("blockchain_signature"))
+        reason = record.get("note") or DEFAULT_RECALL_REASON
+        return service.recall_batch(lot_id, reason, record.get("blockchain_signature"))
+    if status == "Cancelled":
+        reason = record.get("note") or DEFAULT_CANCEL_REASON
+        return service.cancel_batch(lot_id, reason)
     return None
-
-
-def send_to_blockchain(payload):
-    """Backward-compatible entry point for older imports."""
-    if not is_blockchain_enabled():
-        return {"status": "disabled", "payload": payload}
-    return create_lot_on_chain(payload)

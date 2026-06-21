@@ -6,10 +6,13 @@ Base URL for local development:
 http://localhost:8000
 ```
 
-Frontend origin allowed by default:
+Frontend origins allowed by default:
 
 ```text
 http://localhost:3000
+http://127.0.0.1:3000
+http://localhost:5173
+http://127.0.0.1:5173
 ```
 
 QR lookup is public and uses `batch_number`.
@@ -25,6 +28,11 @@ Success:
   "status": "success",
   "message": "Optional message",
   "count": 1,
+  "pagination": {
+    "limit": 50,
+    "has_more": false,
+    "next_cursor": null
+  },
   "data": {}
 }
 ```
@@ -51,7 +59,52 @@ InTransit
 Delivered
 Sold
 Recalled
+Cancelled
 ```
+
+## Blockchain Sync Values
+
+MongoDB is the primary data store. Blockchain sync status can be:
+
+```text
+disabled
+synced
+failed
+skipped
+```
+
+- `disabled`: `BLOCKCHAIN_ENABLED=False`, data is stored only in MongoDB.
+- `synced`: MongoDB data was saved and the blockchain transaction succeeded.
+- `failed`: MongoDB data was saved, but blockchain transaction failed.
+- `skipped`: record status has no matching smart contract action.
+
+## MongoDB Document Contracts
+
+The canonical document contracts are defined in `medicine/constants.py` as
+`MEDICINE_DOCUMENT_SCHEMA` and `RECORD_DOCUMENT_SCHEMA`.
+
+Medicine documents live in `medicines`. Required fields are:
+
+```text
+name
+manufacturer
+batch_number
+expiration_date
+status
+```
+
+Record documents live in `medicine_records`. Required fields are:
+
+```text
+medicine_id
+batch_number
+location
+status
+timestamp
+```
+
+`medicine_id` in records is always stored as a string version of the MongoDB
+medicine `_id`.
 
 ## Public Endpoints
 
@@ -79,21 +132,31 @@ Example:
 curl http://localhost:8000/api/batches/BATCH001/qr/
 ```
 
-Response:
+Response from the current local MongoDB seed:
 
 ```json
 {
   "status": "success",
   "data": {
+    "medicine_code": "MED001",
     "batch_number": "BATCH001",
     "name": "Paracetamol 500mg",
-    "manufacturer": "TraceMed Pharma",
-    "expiration_date": "2027-12-31",
-    "status": "Inspected",
-    "location": "Factory A",
-    "temperature": 24.5,
-    "humidity": 58.0,
-    "blockchain_hash": ""
+    "generic_name": "Paracetamol",
+    "dosage_form": "Tablet",
+    "strength": "500mg",
+    "category": "Pain reliever",
+    "manufacturer": "DHG Pharma",
+    "manufacture_date": "2026-01-15",
+    "expiration_date": "2028-01-15",
+    "storage_condition": "Store below 30C",
+    "quality_status": "Passed",
+    "status": "Delivered",
+    "location": "Pharmacy Warehouse A",
+    "temperature": 24.0,
+    "humidity": 56,
+    "blockchain_hash": "",
+    "blockchain_lot_id": null,
+    "blockchain_sync_status": "disabled"
   }
 }
 ```
@@ -165,6 +228,47 @@ Authorization: Bearer <jwt-access-token>
 
 ```http
 GET /api/medicines/
+GET /api/medicines/?limit=50&cursor=<next_cursor>
+```
+
+List responses use a lightweight projection for large datasets. Use medicine
+detail or QR lookup when the frontend needs the full document.
+
+Example:
+
+```http
+GET /api/medicines/?limit=2
+```
+
+```json
+{
+  "status": "success",
+  "count": 2,
+  "pagination": {
+    "limit": 2,
+    "has_more": true,
+    "next_cursor": "eyJfaWQiOiI2YTI3ZDg0YmRiOWQ1MDJiNTZiZTNiNGYifQ"
+  },
+  "data": [
+    {
+      "_id": "6a27d84bdb9d502b56be3b4e",
+      "medicine_code": "MED001",
+      "name": "Paracetamol 500mg",
+      "generic_name": "Paracetamol",
+      "category": "Pain reliever",
+      "manufacturer": "DHG Pharma",
+      "batch_number": "BATCH001",
+      "expiration_date": "2028-01-15",
+      "location": "Pharmacy Warehouse A",
+      "quality_status": "Passed",
+      "status": "Delivered",
+      "temperature": null,
+      "humidity": null,
+      "blockchain_lot_id": null,
+      "blockchain_sync_status": "disabled"
+    }
+  ]
+}
 ```
 
 ### Create Medicine
@@ -179,11 +283,12 @@ Body:
 
 ```json
 {
-  "name": "Ibuprofen 400mg",
-  "manufacturer": "HealthCorp",
-  "batch_number": "BATCH003",
+  "medicine_code": "DEMO20260618001",
+  "name": "Demo Ibuprofen 400mg",
+  "manufacturer": "TraceMed Demo",
+  "batch_number": "DEMO-20260618-001",
   "expiration_date": "2028-01-31",
-  "description": "Anti-inflammatory medicine.",
+  "description": "Demo anti-inflammatory medicine.",
   "location": "Factory C",
   "status": "Created",
   "temperature": 24.0,
@@ -198,12 +303,12 @@ Response:
   "status": "success",
   "message": "Medicine added successfully",
   "data": {
-    "id": "665f1f77bcf86cd799439011"
+    "id": "<new-medicine-object-id>"
   }
 }
 ```
 
-If `batch_number` already exists, backend returns `409 Conflict`.
+If `batch_number` or `medicine_code` already exists, backend returns `409 Conflict`.
 
 ### Medicine Detail
 
@@ -219,9 +324,36 @@ DELETE /api/medicines/<medicine_id>/
 
 ```http
 GET /api/search/?q=<keyword>
+GET /api/search/?q=<keyword>&limit=25
 ```
 
-Searches by `name` and `batch_number`.
+Searches by `name`, `batch_number`, and `medicine_code`. The backend first
+checks exact `batch_number` / `medicine_code` matches, then falls back to an
+escaped prefix search over normalized `*_search` fields with a bounded result
+set.
+
+Example:
+
+```http
+GET /api/search/?q=MED001
+```
+
+```json
+{
+  "status": "success",
+  "count": 1,
+  "data": [
+    {
+      "_id": "6a27d84bdb9d502b56be3b4e",
+      "medicine_code": "MED001",
+      "name": "Paracetamol 500mg",
+      "manufacturer": "DHG Pharma",
+      "batch_number": "BATCH001",
+      "status": "Delivered"
+    }
+  ]
+}
+```
 
 ## Supply Chain History APIs
 
@@ -229,6 +361,7 @@ Searches by `name` and `batch_number`.
 
 ```http
 GET /api/records/
+GET /api/records/?limit=50&cursor=<next_cursor>
 ```
 
 ### Create Record
@@ -244,26 +377,50 @@ Body:
 ```json
 {
   "batch_number": "BATCH001",
-  "location": "Warehouse A",
+  "location": "Pharmacy Warehouse A",
   "status": "Delivered",
   "temperature": 24.0,
-  "humidity": 60.0,
-  "note": "Received by warehouse."
+  "humidity": 56.0,
+  "note": "Received by pharmacy warehouse."
 }
 ```
 
 Backend requires `batch_number` to exist in medicines before creating a history record. If `medicine_id` is omitted, backend resolves it from `batch_number`.
 
+When blockchain sync is enabled, `Recalled` maps to `thuHoiLoThuoc` and
+requires a reason of at least 10 characters. `Cancelled` maps to `huyLoThuoc`
+and can only cancel a newly created lot before production; its reason must be
+at least 5 characters. If an `Inspected` record fails quality inspection, the
+contract moves the lot to `Recalled`, and backend stores that chain stage as
+the synced status.
+
+When blockchain sync is enabled, write role checks follow the smart contract:
+`Produced` and `Cancelled` require `manufacturer`, `Inspected` requires
+`inspector`, `InTransit` requires `logistics`, and `Delivered`/`Sold` require
+`pharmacy`. `Recalled` requires the role that currently owns the lot stage. If
+a blockchain transaction fails, backend marks sync as `failed` but does not
+advance the medicine's current status to the rejected stage.
+
 ### Records By Medicine ID
 
 ```http
 GET /api/records/<medicine_id>/
+GET /api/records/<medicine_id>/?limit=50&cursor=<next_cursor>
 ```
 
 ### Batch History
 
 ```http
 GET /api/batches/<batch_number>/history/
+GET /api/batches/<batch_number>/history/?limit=50&cursor=<next_cursor>
+```
+
+History records are returned in chronological order by `timestamp`.
+
+Example:
+
+```http
+GET /api/batches/BATCH001/history/?limit=3
 ```
 
 Response:
@@ -271,29 +428,178 @@ Response:
 ```json
 {
   "status": "success",
+  "count": 3,
+  "pagination": {
+    "limit": 3,
+    "has_more": true,
+    "next_cursor": "eyJ0aW1lc3RhbXAiOiIyMDI2LTA2LTEzVDA3OjI3OjAwLjI2NDAwMCIsIl9pZCI6IjZhMmQwNjQ0NmU2NmMxZGE3MWNjZjZjOCJ9"
+  },
   "data": {
     "medicine": {
-      "_id": "665f1f77bcf86cd799439011",
+      "_id": "6a27d84bdb9d502b56be3b4e",
+      "medicine_code": "MED001",
       "name": "Paracetamol 500mg",
-      "manufacturer": "TraceMed Pharma",
+      "manufacturer": "DHG Pharma",
       "batch_number": "BATCH001",
-      "expiration_date": "2027-12-31",
-      "status": "Inspected"
+      "expiration_date": "2028-01-15",
+      "status": "Delivered",
+      "location": "Pharmacy Warehouse A"
     },
     "history": [
       {
-        "_id": "665f1f77bcf86cd799439099",
-        "medicine_id": "665f1f77bcf86cd799439011",
+        "_id": "6a2d06446e66c1da71ccf6c6",
+        "medicine_id": "6a27d84bdb9d502b56be3b4e",
+        "batch_number": "BATCH001",
+        "medicine_name": "Paracetamol 500mg",
+        "location": "Factory A",
+        "status": "Created",
+        "temperature": 25.5,
+        "humidity": 60
+      },
+      {
+        "_id": "6a2d06446e66c1da71ccf6c7",
+        "medicine_id": "6a27d84bdb9d502b56be3b4e",
+        "batch_number": "BATCH001",
+        "medicine_name": "Paracetamol 500mg",
+        "location": "Factory A",
+        "status": "Produced",
+        "temperature": 25.2,
+        "humidity": 59
+      },
+      {
+        "_id": "6a2d06446e66c1da71ccf6c8",
+        "medicine_id": "6a27d84bdb9d502b56be3b4e",
         "batch_number": "BATCH001",
         "medicine_name": "Paracetamol 500mg",
         "location": "Quality Lab 1",
         "status": "Inspected",
-        "temperature": 23.8,
-        "humidity": 57.0,
-        "note": "Quality inspection passed."
+        "temperature": 24.8,
+        "humidity": 58
       }
     ]
   }
+}
+```
+
+## Blockchain Read APIs
+
+These endpoints are read-only and useful for diagnostics/demo. They do not send transactions.
+
+### Blockchain Status
+
+```http
+GET /api/blockchain/status/
+```
+
+Response from the current local configuration:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "configured": true,
+    "connected": true,
+    "contract_address": "0xf9592BDC391C778F2BE7Eb3F736784e505E0B534",
+    "chain_id": 11155111,
+    "private_key_set": false,
+    "role_private_keys_set": {
+      "admin": true,
+      "manufacturer": true,
+      "inspector": true,
+      "logistics": true,
+      "pharmacy": true
+    },
+    "abi_path": "<absolute-path-to-MedicineTraceabilityABI.json>",
+    "blockchain_enabled": false
+  }
+}
+```
+
+### Blockchain Sync Audit
+
+```http
+GET /api/blockchain/sync-audit/
+GET /api/blockchain/sync-audit/?check_chain=false&only_problems=true
+```
+
+The audit groups medicines by `blockchain_sync_status` and, when
+`check_chain=true`, compares MongoDB `status` with the smart-contract lot stage
+for synced medicines.
+
+Response from the current local MongoDB demo state:
+
+```json
+{
+  "status": "success",
+  "count": 0,
+  "data": {
+    "summary": {
+      "total": 20,
+      "disabled": 20,
+      "synced": 0,
+      "failed": 0,
+      "skipped": 0,
+      "unknown": 0,
+      "ok": 0,
+      "sync_failed": 0,
+      "missing_lot_id": 0,
+      "chain_read_failed": 0,
+      "status_mismatch": 0
+    },
+    "items": []
+  }
+}
+```
+
+### Blockchain Lot
+
+```http
+GET /api/blockchain/lots/<blockchain_lot_id>/
+```
+
+### Blockchain Lot Event History
+
+```http
+GET /api/blockchain/lots/<blockchain_lot_id>/history/
+GET /api/blockchain/lots/<blockchain_lot_id>/history/?from_block=0&to_block=latest
+```
+
+### Blockchain Role Management
+
+These endpoints require an authenticated backend `admin` role. The configured
+`ADMIN_PRIVATE_KEY` must belong to the smart-contract owner.
+
+```http
+POST /api/blockchain/roles/add/
+```
+
+```json
+{
+  "role": "manufacturer",
+  "wallet": "0x0000000000000000000000000000000000000001"
+}
+```
+
+```http
+POST /api/blockchain/roles/revoke/
+```
+
+```json
+{
+  "role": "inspector",
+  "id": 2,
+  "reason": "Role revoked by admin"
+}
+```
+
+```http
+POST /api/blockchain/roles/activate/
+```
+
+```json
+{
+  "role": "logistics",
+  "id": 3
 }
 ```
 
@@ -319,18 +625,39 @@ pharmacy / pharmacy123
 Start MongoDB local before seeding medicine data, then run:
 
 ```bash
-python manage.py seed_demo_data
+python manage.py ensure_mongo_indexes
+python manage.py seed_medicines
+python manage.py backfill_medicine_search_fields
 ```
 
-The seed command creates demo batches `BATCH001` and `BATCH002` with supply-chain history.
+Run `backfill_medicine_search_fields` after adding existing medicine data or
+after introducing normalized search fields to an existing MongoDB database.
 
-To seed the full 20-medicine dataset from the team:
+The seed command skips existing `batch_number` values, creates the 20-medicine
+dataset from the team, creates sample history records for
+`BATCH001`, `BATCH002`, and `BATCH003` when missing, and updates the current medicine
+state from the latest sample record.
+
+`seed_demo_data` remains available as a deprecated alias for `seed_medicines`.
+
+Audit MongoDB/off-chain state against blockchain lot status:
 
 ```bash
-python manage.py seed_medicines
+python manage.py audit_blockchain_sync
+python manage.py audit_blockchain_sync --no-chain --only-problems
 ```
 
-This command skips existing `batch_number` values, so it is safe to run more than once.
+Sync on-chain status events into MongoDB:
+
+```bash
+python manage.py sync_blockchain_events --from-block 0 --to-block latest
+python manage.py sync_blockchain_events --dry-run
+```
+
+The command reads `CapNhatTrangThai` smart-contract events, stores them in
+`blockchain_hashes`, and uses `event_uid = tx_hash:log_index` so reruns are
+idempotent. If `--from-block` is omitted, syncing resumes from the latest block
+already stored in `blockchain_hashes`.
 
 ## Frontend Notes
 

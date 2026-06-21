@@ -38,7 +38,7 @@ Pharmacy / distributor: 0x638F77700AC7B01d970f1e87d064a2CcfbBda295
 - QR and frontend lookup continue to use `batch_number`; blockchain functions use `idLoThuoc`.
 - The deployed ABI exposes Vietnamese function names such as `taoLoThuoc`,
   `Cungcaplothuoc`, `kiemDinhLoThuoc`, `vanChuyenLoThuoc`, `nhaThuocNhanHang`,
-  `banHang`, `thuHoiLoThuoc`, and `cacLoThuoc`.
+  `banHang`, `thuHoiLoThuoc`, `huyLoThuoc`, and `cacLoThuoc`.
 - The contract does not expose a `showStage` function. Backend reads stage from
   `cacLoThuoc(idLoThuoc)`.
 - The contract does not store a public history array. Backend reads on-chain
@@ -47,6 +47,8 @@ Pharmacy / distributor: 0x638F77700AC7B01d970f1e87d064a2CcfbBda295
   a temperature breach to `thuHoiLoThuoc` when an on-chain action is required.
 - `kiemDinhLoThuoc` signs `keccak256(abi.encode(idLoThuoc, datTieuChuan))`.
 - `thuHoiLoThuoc` signs `keccak256(abi.encode(idLoThuoc, lyDo))`.
+- Backend maps status `Cancelled` to `huyLoThuoc`; the contract allows this
+  only while the lot is still in `DaTao`.
 - If `PRIVATE_KEY` is configured, backend can generate those signatures before
   sending the transaction. Without `PRIVATE_KEY`, backend can only read contract
   state and events.

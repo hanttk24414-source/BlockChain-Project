@@ -24,4 +24,13 @@ urlpatterns = [
     # Batch lookup endpoints for frontend / QR scanner
     path('api/batches/<str:batch_number>/history/', views.batch_history, name='batch_history'),
     path('api/batches/<str:batch_number>/qr/', views.batch_qr, name='batch_qr'),
+
+    # Blockchain read-only diagnostics
+    path('api/blockchain/status/', views.blockchain_status, name='blockchain_status'),
+    path('api/blockchain/sync-audit/', views.blockchain_sync_audit, name='blockchain_sync_audit'),
+    path('api/blockchain/lots/<int:blockchain_lot_id>/', views.blockchain_lot, name='blockchain_lot'),
+    path('api/blockchain/lots/<int:blockchain_lot_id>/history/', views.blockchain_lot_history, name='blockchain_lot_history'),
+    path('api/blockchain/roles/add/', views.blockchain_role_add, name='blockchain_role_add'),
+    path('api/blockchain/roles/revoke/', views.blockchain_role_revoke, name='blockchain_role_revoke'),
+    path('api/blockchain/roles/activate/', views.blockchain_role_activate, name='blockchain_role_activate'),
 ]

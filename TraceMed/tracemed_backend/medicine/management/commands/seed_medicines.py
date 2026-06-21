@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from medicine.constants import DEFAULT_MEDICINE_STATUS
-from medicine.repository import MedicineRepository
+from medicine.repository import MedicineRecordRepository, MedicineRepository
 
 
 MEDICINES = [
@@ -369,14 +369,38 @@ MEDICINES = [
 ]
 
 
+DEMO_RECORDS = {
+    "BATCH001": [
+        ("Created", "Factory A", 25.5, 60, "Batch created in MongoDB."),
+        ("Produced", "Factory A", 25.2, 59, "Manufacturing completed."),
+        ("Inspected", "Quality Lab 1", 24.8, 58, "Quality inspection passed."),
+        ("InTransit", "Cold Truck 01", 24.4, 57, "Batch moved to logistics."),
+        ("Delivered", "Pharmacy Warehouse A", 24.0, 56, "Batch delivered to pharmacy."),
+    ],
+    "BATCH002": [
+        ("Created", "Factory B", 24.0, 58, "Batch created in MongoDB."),
+        ("Produced", "Factory B", 23.8, 58, "Manufacturing completed."),
+        ("Inspected", "Quality Lab 2", 23.5, 57, "Quality inspection passed."),
+        ("InTransit", "Cold Truck 02", 23.2, 57, "Batch moved to logistics."),
+    ],
+    "BATCH003": [
+        ("Created", "Factory C", 25.0, 55, "Batch created in MongoDB."),
+        ("Produced", "Factory C", 24.8, 55, "Manufacturing completed."),
+        ("Inspected", "Quality Lab 1", 24.5, 54, "Quality inspection passed."),
+    ],
+}
+
+
 class Command(BaseCommand):
     help = "Seed the 20 medicine batches provided by the team into MongoDB."
 
     def handle(self, *args, **options):
         repo = MedicineRepository()
+        record_repo = MedicineRecordRepository()
 
         try:
             repo.create_indexes()
+            record_repo.create_indexes()
         except RuntimeError as exc:
             raise CommandError(
                 "Cannot seed medicines because MongoDB is not available. "
@@ -385,6 +409,7 @@ class Command(BaseCommand):
 
         created_count = 0
         skipped_count = 0
+        created_record_count = 0
         for medicine in MEDICINES:
             if repo.find_by_batch_number(medicine["batch_number"]):
                 skipped_count += 1
@@ -397,6 +422,51 @@ class Command(BaseCommand):
             repo.create(payload)
             created_count += 1
 
+        for batch_number, records in DEMO_RECORDS.items():
+            medicine = repo.find_by_batch_number(batch_number)
+            if not medicine:
+                continue
+            if record_repo.find_all({"batch_number": batch_number}):
+                continue
+
+            last_record_payload = None
+            for record_status, location, temperature, humidity, note in records:
+                record_payload = {
+                    "medicine_id": medicine["_id"],
+                    "batch_number": batch_number,
+                    "medicine_name": medicine.get("name", ""),
+                    "location": location,
+                    "status": record_status,
+                    "temperature": temperature,
+                    "humidity": humidity,
+                    "quality_status": medicine.get("quality_status", ""),
+                    "timestamp": timezone.now(),
+                    "blockchain_hash": "",
+                    "blockchain_lot_id": medicine.get("blockchain_lot_id"),
+                    "blockchain_sync_status": "disabled",
+                    "blockchain_error": "",
+                    "note": note,
+                }
+                record_repo.create(record_payload)
+                created_record_count += 1
+                last_record_payload = record_payload
+
+            if last_record_payload:
+                repo.update_by_id(
+                    medicine["_id"],
+                    {
+                        "status": last_record_payload["status"],
+                        "location": last_record_payload["location"],
+                        "temperature": last_record_payload["temperature"],
+                        "humidity": last_record_payload["humidity"],
+                        "quality_status": last_record_payload["quality_status"],
+                        "blockchain_sync_status": "disabled",
+                        "blockchain_error": "",
+                    },
+                )
+
         self.stdout.write(self.style.SUCCESS(
-            f"Seed medicines completed: {created_count} created, {skipped_count} skipped."
+            "Seed medicines completed: "
+            f"{created_count} medicines created, {skipped_count} medicines skipped, "
+            f"{created_record_count} records created."
         ))

@@ -1,0 +1,57 @@
+from django.core.management.base import BaseCommand, CommandError
+
+from medicine.services.blockchain_service import (
+    BlockchainConfigError,
+    BlockchainTransactionError,
+)
+from medicine.services.blockchain_event_sync_service import BlockchainEventSyncService
+
+
+class Command(BaseCommand):
+    help = "Sync CapNhatTrangThai blockchain events into MongoDB."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--from-block",
+            type=int,
+            default=None,
+            help="Start block. Defaults to the latest synced block, or 0.",
+        )
+        parser.add_argument(
+            "--to-block",
+            default="latest",
+            help="End block number or 'latest'.",
+        )
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Read and print summary without writing MongoDB.",
+        )
+
+    def handle(self, *args, **options):
+        to_block = self._parse_to_block(options["to_block"])
+
+        try:
+            payload = BlockchainEventSyncService().sync_status_events(
+                from_block=options["from_block"],
+                to_block=to_block,
+                dry_run=options["dry_run"],
+            )
+        except (BlockchainConfigError, BlockchainTransactionError, RuntimeError) as exc:
+            raise CommandError(f"Cannot sync blockchain events: {exc}") from exc
+
+        self.stdout.write(
+            "Blockchain event sync completed: "
+            f"from_block={payload['from_block']}, to_block={payload['to_block']}, "
+            f"fetched={payload['fetched']}, created={payload['created']}, "
+            f"existing={payload['existing']}, unmatched_lots={payload['unmatched_lots']}, "
+            f"dry_run={payload['dry_run']}."
+        )
+
+    def _parse_to_block(self, value):
+        if value == "latest":
+            return value
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise CommandError("--to-block must be an integer or 'latest'.") from exc

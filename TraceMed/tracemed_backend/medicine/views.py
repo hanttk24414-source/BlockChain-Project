@@ -1,22 +1,31 @@
 from bson.objectid import ObjectId
 from django.http import HttpResponse
-from django.utils import timezone
-from pymongo.errors import DuplicateKeyError
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 
+from .auth_utils import user_roles
 from .constants import DEFAULT_MEDICINE_STATUS
 from .permissions import MedicineWritePermission, RecordWritePermission
 from .repository import MedicineRecordRepository, MedicineRepository
 from .responses import error_response, success_response
 from .serializers import MedicineRecordSerializer, MedicineSerializer
 from .services.blockchain_service import (
+    BlockchainService,
     BlockchainConfigError,
     BlockchainTransactionError,
-    create_lot_on_chain,
     is_blockchain_enabled,
-    record_status_on_chain,
 )
+from .services.medicine_service import (
+    DuplicateMedicineBatch,
+    MedicineRolePermissionDenied,
+    MedicineService,
+)
+from .services.record_service import (
+    MedicineBatchNotFound,
+    RecordRolePermissionDenied,
+    RecordService,
+)
+from .services.sync_audit_service import SyncAuditService
 
 
 def index(request):
@@ -30,15 +39,25 @@ def _object_id(value):
         return None
 
 
+def _page_params(request):
+    return {
+        "limit": request.query_params.get("limit"),
+        "cursor": request.query_params.get("cursor"),
+    }
+
+
 @api_view(["GET", "POST"])
 @permission_classes([MedicineWritePermission])
 def medicine_list(request):
-    medicine_repo = MedicineRepository()
-
     if request.method == "GET":
-        medicines = medicine_repo.find_all()
+        page = MedicineRepository().find_page(**_page_params(request))
+        medicines = page["items"]
         serializer = MedicineSerializer(medicines, many=True)
-        return success_response(serializer.data, count=len(medicines))
+        return success_response(
+            serializer.data,
+            count=len(medicines),
+            pagination=page["pagination"],
+        )
 
     serializer = MedicineSerializer(data=request.data)
     if not serializer.is_valid():
@@ -48,53 +67,25 @@ def medicine_list(request):
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-    data = dict(serializer.validated_data)
-    data.setdefault("status", DEFAULT_MEDICINE_STATUS)
-    data["timestamp"] = timezone.now()
-    data.setdefault("blockchain_sync_status", "disabled")
-    if medicine_repo.find_by_batch_number(data["batch_number"]):
-        return error_response(
-            "Medicine batch_number already exists",
-            status_code=status.HTTP_409_CONFLICT,
-        )
-
     try:
-        medicine_id = medicine_repo.create(data)
-    except DuplicateKeyError:
+        result = MedicineService().create_medicine(
+            serializer.validated_data,
+            actor_roles=user_roles(request.user),
+        )
+    except DuplicateMedicineBatch as exc:
         return error_response(
-            "Medicine batch_number already exists",
+            str(exc),
             status_code=status.HTTP_409_CONFLICT,
         )
-
-    response_data = {"id": medicine_id}
-    if is_blockchain_enabled():
-        try:
-            blockchain_result = create_lot_on_chain(data)
-        except (BlockchainConfigError, BlockchainTransactionError) as exc:
-            blockchain_update = {
-                "blockchain_sync_status": "failed",
-                "blockchain_error": str(exc),
-            }
-            medicine_repo.update_by_id(medicine_id, blockchain_update)
-            response_data.update(blockchain_update)
-            return success_response(
-                response_data,
-                message="Medicine added, but blockchain sync failed",
-                status_code=status.HTTP_201_CREATED,
-            )
-
-        blockchain_update = {
-            "blockchain_hash": blockchain_result["tx_hash"],
-            "blockchain_lot_id": blockchain_result["lot_id"],
-            "blockchain_sync_status": "synced",
-            "blockchain_error": "",
-        }
-        medicine_repo.update_by_id(medicine_id, blockchain_update)
-        response_data.update(blockchain_update)
+    except MedicineRolePermissionDenied as exc:
+        return error_response(
+            str(exc),
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
 
     return success_response(
-        response_data,
-        message="Medicine added successfully",
+        result.data,
+        message=result.message,
         status_code=status.HTTP_201_CREATED,
     )
 
@@ -145,16 +136,23 @@ def medicine_detail(request, medicine_id):
 @api_view(["GET", "POST"])
 @permission_classes([RecordWritePermission])
 def medicine_records(request, medicine_id=None):
-    record_repo = MedicineRecordRepository()
-
     if request.method == "GET":
+        record_repo = MedicineRecordRepository()
         if medicine_id:
-            records = record_repo.find_by_medicine_id(medicine_id)
+            page = record_repo.find_page_by_medicine_id(
+                medicine_id,
+                **_page_params(request),
+            )
         else:
-            records = record_repo.find_all()
+            page = record_repo.find_page(**_page_params(request))
 
+        records = page["items"]
         serializer = MedicineRecordSerializer(records, many=True)
-        return success_response(serializer.data, count=len(records))
+        return success_response(
+            serializer.data,
+            count=len(records),
+            pagination=page["pagination"],
+        )
 
     serializer = MedicineRecordSerializer(data=request.data)
     if not serializer.is_valid():
@@ -164,50 +162,22 @@ def medicine_records(request, medicine_id=None):
             status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-    data = dict(serializer.validated_data)
-    medicine = MedicineRepository().find_by_batch_number(data["batch_number"])
-    if not medicine:
+    try:
+        result = RecordService().create_record(
+            serializer.validated_data,
+            actor_roles=user_roles(request.user),
+        )
+    except MedicineBatchNotFound:
         return error_response("Batch not found", status_code=status.HTTP_404_NOT_FOUND)
-
-    data.setdefault("medicine_id", medicine["_id"])
-    data.setdefault("medicine_name", medicine.get("name", ""))
-    data.setdefault("blockchain_lot_id", medicine.get("blockchain_lot_id"))
-    data.setdefault("blockchain_sync_status", "disabled")
-    data["timestamp"] = timezone.now()
-
-    record_id = record_repo.create(data)
-    response_data = {"id": record_id}
-    if is_blockchain_enabled():
-        try:
-            blockchain_result = record_status_on_chain(medicine, data)
-        except (BlockchainConfigError, BlockchainTransactionError) as exc:
-            blockchain_update = {
-                "blockchain_sync_status": "failed",
-                "blockchain_error": str(exc),
-            }
-            record_repo.update_by_id(record_id, blockchain_update)
-            response_data.update(blockchain_update)
-            return success_response(
-                response_data,
-                message="Record added, but blockchain sync failed",
-                status_code=status.HTTP_201_CREATED,
-            )
-        if blockchain_result:
-            blockchain_update = {
-                "blockchain_hash": blockchain_result["tx_hash"],
-                "blockchain_lot_id": blockchain_result["lot_id"],
-                "blockchain_sync_status": "synced",
-                "blockchain_error": "",
-            }
-            record_repo.update_by_id(record_id, blockchain_update)
-            response_data.update(blockchain_update)
-        else:
-            record_repo.update_by_id(record_id, {"blockchain_sync_status": "skipped"})
-            response_data["blockchain_sync_status"] = "skipped"
+    except RecordRolePermissionDenied as exc:
+        return error_response(
+            str(exc),
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
 
     return success_response(
-        response_data,
-        message="Record added successfully",
+        result.data,
+        message=result.message,
         status_code=status.HTTP_201_CREATED,
     )
 
@@ -219,12 +189,7 @@ def medicine_search(request):
         return error_response("Missing search query", status_code=status.HTTP_400_BAD_REQUEST)
 
     medicine_repo = MedicineRepository()
-    medicines = medicine_repo.find_all({
-        "$or": [
-            {"name": {"$regex": search_query, "$options": "i"}},
-            {"batch_number": {"$regex": search_query, "$options": "i"}},
-        ]
-    })
+    medicines = medicine_repo.search(search_query, limit=request.query_params.get("limit", 50))
 
     serializer = MedicineSerializer(medicines, many=True)
     return success_response(serializer.data, count=len(medicines))
@@ -239,11 +204,11 @@ def batch_history(request, batch_number):
     if not medicine:
         return error_response("Batch not found", status_code=status.HTTP_404_NOT_FOUND)
 
-    records = record_repo.find_all({"batch_number": batch_number})
+    page = record_repo.find_page_by_batch_number(batch_number, **_page_params(request))
     return success_response({
         "medicine": medicine,
-        "history": records,
-    })
+        "history": page["items"],
+    }, count=len(page["items"]), pagination=page["pagination"])
 
 
 @api_view(["GET"])
@@ -253,14 +218,176 @@ def batch_qr(request, batch_number):
         return error_response("Batch not found", status_code=status.HTTP_404_NOT_FOUND)
 
     return success_response({
+        "medicine_code": medicine.get("medicine_code"),
         "batch_number": medicine.get("batch_number"),
         "name": medicine.get("name"),
+        "generic_name": medicine.get("generic_name"),
+        "dosage_form": medicine.get("dosage_form"),
+        "strength": medicine.get("strength"),
+        "category": medicine.get("category"),
         "manufacturer": medicine.get("manufacturer"),
+        "manufacture_date": medicine.get("manufacture_date"),
         "expiration_date": medicine.get("expiration_date"),
+        "storage_condition": medicine.get("storage_condition"),
+        "quality_status": medicine.get("quality_status"),
         "status": medicine.get("status", DEFAULT_MEDICINE_STATUS),
         "location": medicine.get("location"),
         "temperature": medicine.get("temperature"),
         "humidity": medicine.get("humidity"),
         "blockchain_hash": medicine.get("blockchain_hash"),
         "blockchain_lot_id": medicine.get("blockchain_lot_id"),
+        "blockchain_sync_status": medicine.get("blockchain_sync_status"),
     })
+
+
+@api_view(["GET"])
+def blockchain_status(request):
+    service = BlockchainService()
+    payload = service.status()
+    payload["blockchain_enabled"] = is_blockchain_enabled()
+    return success_response(payload)
+
+
+@api_view(["GET"])
+def blockchain_sync_audit(request):
+    check_chain = request.query_params.get("check_chain", "true").lower() not in {
+        "0",
+        "false",
+        "no",
+    }
+    only_problems = request.query_params.get("only_problems", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    try:
+        payload = SyncAuditService().audit_medicines(
+            check_chain=check_chain,
+            only_problems=only_problems,
+        )
+    except RuntimeError as exc:
+        return error_response(
+            "Cannot audit blockchain sync",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    return success_response(payload, count=len(payload["items"]))
+
+
+@api_view(["GET"])
+def blockchain_lot(request, blockchain_lot_id):
+    try:
+        payload = BlockchainService().get_batch(blockchain_lot_id)
+    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
+        return error_response(
+            "Cannot read blockchain lot",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+    return success_response(payload)
+
+
+@api_view(["GET"])
+def blockchain_lot_history(request, blockchain_lot_id):
+    try:
+        from_block = int(request.query_params.get("from_block", 0))
+        to_block = request.query_params.get("to_block", "latest")
+        payload = BlockchainService().get_history(blockchain_lot_id, from_block, to_block)
+    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
+        return error_response(
+            "Cannot read blockchain lot history",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+    return success_response(payload, count=len(payload))
+
+
+def _require_admin_role(request):
+    if "admin" in user_roles(request.user):
+        return None
+    return error_response(
+        "Only admin can manage blockchain roles",
+        status_code=status.HTTP_403_FORBIDDEN,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([MedicineWritePermission])
+def blockchain_role_add(request):
+    denied_response = _require_admin_role(request)
+    if denied_response is not None:
+        return denied_response
+
+    role_name = request.data.get("role")
+    wallet = request.data.get("wallet")
+    if not wallet:
+        return error_response(
+            "Missing wallet",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = BlockchainService().add_role_wallet(role_name, wallet)
+    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
+        return error_response(
+            "Cannot add blockchain role",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+    return success_response(payload, message="Blockchain role added")
+
+
+@api_view(["POST"])
+@permission_classes([MedicineWritePermission])
+def blockchain_role_revoke(request):
+    denied_response = _require_admin_role(request)
+    if denied_response is not None:
+        return denied_response
+
+    role_name = request.data.get("role")
+    role_id = request.data.get("id")
+    if role_id is None:
+        return error_response(
+            "Missing id",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = BlockchainService().revoke_role(
+            role_name,
+            role_id,
+            request.data.get("reason", ""),
+        )
+    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
+        return error_response(
+            "Cannot revoke blockchain role",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+    return success_response(payload, message="Blockchain role revoked")
+
+
+@api_view(["POST"])
+@permission_classes([MedicineWritePermission])
+def blockchain_role_activate(request):
+    denied_response = _require_admin_role(request)
+    if denied_response is not None:
+        return denied_response
+
+    role_name = request.data.get("role")
+    role_id = request.data.get("id")
+    if role_id is None:
+        return error_response(
+            "Missing id",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = BlockchainService().activate_role(role_name, role_id)
+    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
+        return error_response(
+            "Cannot activate blockchain role",
+            errors={"detail": str(exc)},
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+    return success_response(payload, message="Blockchain role activated")

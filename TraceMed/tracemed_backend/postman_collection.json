@@ -10,11 +10,31 @@
     },
     {
       "key": "medicine_id",
-      "value": "665f1f77bcf86cd799439011"
+      "value": "6a27d84bdb9d502b56be3b4e"
+    },
+    {
+      "key": "created_medicine_id",
+      "value": ""
     },
     {
       "key": "batch_number",
       "value": "BATCH001"
+    },
+    {
+      "key": "new_batch_number",
+      "value": ""
+    },
+    {
+      "key": "new_medicine_code",
+      "value": ""
+    },
+    {
+      "key": "cursor",
+      "value": ""
+    },
+    {
+      "key": "blockchain_lot_id",
+      "value": "1"
     },
     {
       "key": "access_token",
@@ -48,7 +68,20 @@
           "raw": "{\n  \"username\": \"manufacturer\",\n  \"password\": \"manufacturer123\"\n}"
         },
         "url": "{{base_url}}/api/auth/login/"
-      }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.access) pm.collectionVariables.set('access_token', json.data.access);",
+              "if (json.data && json.data.refresh) pm.collectionVariables.set('refresh_token', json.data.refresh);"
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "Refresh Token",
@@ -65,7 +98,19 @@
           "raw": "{\n  \"refresh\": \"{{refresh_token}}\"\n}"
         },
         "url": "{{base_url}}/api/auth/refresh/"
-      }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.access) pm.collectionVariables.set('access_token', json.data.access);"
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "Me",
@@ -85,10 +130,83 @@
       "request": {
         "method": "GET",
         "url": "{{base_url}}/api/medicines/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.length) pm.collectionVariables.set('medicine_id', json.data[0]._id);",
+              "if (json.pagination && json.pagination.next_cursor) pm.collectionVariables.set('cursor', json.pagination.next_cursor);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List Medicines - Paginated",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/medicines/?limit=2"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.length) pm.collectionVariables.set('medicine_id', json.data[0]._id);",
+              "if (json.pagination && json.pagination.next_cursor) pm.collectionVariables.set('cursor', json.pagination.next_cursor);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List Medicines - Next Page",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/medicines/?limit=2&cursor={{cursor}}"
+      }
+    },
+    {
+      "name": "Medicine Detail",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/medicines/{{medicine_id}}/"
       }
     },
     {
       "name": "Create Medicine",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const suffix = Date.now();",
+              "pm.collectionVariables.set('new_batch_number', `DEMO-${suffix}`);",
+              "pm.collectionVariables.set('new_medicine_code', `DEMO${suffix}`);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.id) {",
+              "  pm.collectionVariables.set('created_medicine_id', json.data.id);",
+              "  pm.collectionVariables.set('medicine_id', json.data.id);",
+              "}"
+            ]
+          }
+        }
+      ],
       "request": {
         "method": "POST",
         "header": [
@@ -103,9 +221,50 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Ibuprofen 400mg\",\n  \"manufacturer\": \"HealthCorp\",\n  \"batch_number\": \"BATCH003\",\n  \"expiration_date\": \"2028-01-31\",\n  \"description\": \"Anti-inflammatory medicine.\",\n  \"location\": \"Factory C\",\n  \"status\": \"Created\",\n  \"temperature\": 24.0,\n  \"humidity\": 60.0\n}"
+          "raw": "{\n  \"medicine_code\": \"{{new_medicine_code}}\",\n  \"name\": \"Demo Ibuprofen 400mg\",\n  \"manufacturer\": \"TraceMed Demo\",\n  \"batch_number\": \"{{new_batch_number}}\",\n  \"expiration_date\": \"2028-01-31\",\n  \"description\": \"Demo anti-inflammatory medicine.\",\n  \"location\": \"Factory C\",\n  \"status\": \"Created\",\n  \"temperature\": 24.0,\n  \"humidity\": 60.0\n}"
         },
         "url": "{{base_url}}/api/medicines/"
+      }
+    },
+    {
+      "name": "Update Medicine",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"location\": \"Factory C - QA\",\n  \"quality_status\": \"Passed\"\n}"
+        },
+        "url": "{{base_url}}/api/medicines/{{created_medicine_id}}/"
+      }
+    },
+    {
+      "name": "Delete Created Medicine",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "url": "{{base_url}}/api/medicines/{{created_medicine_id}}/"
+      }
+    },
+    {
+      "name": "Search Medicines",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/search/?q=MED001"
       }
     },
     {
@@ -123,10 +282,31 @@
       }
     },
     {
+      "name": "Batch History - Paginated",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/batches/{{batch_number}}/history/?limit=3"
+      }
+    },
+    {
       "name": "List Records",
       "request": {
         "method": "GET",
         "url": "{{base_url}}/api/records/"
+      }
+    },
+    {
+      "name": "List Records - Paginated",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/records/?limit=3"
+      }
+    },
+    {
+      "name": "Records By Medicine ID",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/records/{{medicine_id}}/"
       }
     },
     {
@@ -145,16 +325,107 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"batch_number\": \"BATCH001\",\n  \"location\": \"Warehouse A\",\n  \"status\": \"Delivered\",\n  \"temperature\": 24.0,\n  \"humidity\": 60.0,\n  \"note\": \"Received by warehouse.\"\n}"
+          "raw": "{\n  \"batch_number\": \"{{batch_number}}\",\n  \"location\": \"Pharmacy Warehouse A\",\n  \"status\": \"Delivered\",\n  \"temperature\": 24.0,\n  \"humidity\": 56.0,\n  \"note\": \"Received by pharmacy warehouse.\"\n}"
         },
         "url": "{{base_url}}/api/records/"
       }
     },
     {
-      "name": "Search Medicines",
+      "name": "Create Record - Produced",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_number\": \"{{batch_number}}\",\n  \"location\": \"Factory A\",\n  \"status\": \"Produced\",\n  \"temperature\": 24.2,\n  \"humidity\": 56.0,\n  \"note\": \"Manufacturing completed.\"\n}"
+        },
+        "url": "{{base_url}}/api/records/"
+      }
+    },
+    {
+      "name": "Create Record - Inspected",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_number\": \"{{batch_number}}\",\n  \"location\": \"Quality Lab 1\",\n  \"status\": \"Inspected\",\n  \"temperature\": 23.8,\n  \"humidity\": 57.0,\n  \"quality_status\": \"Passed\",\n  \"note\": \"Quality inspection passed.\"\n}"
+        },
+        "url": "{{base_url}}/api/records/"
+      }
+    },
+    {
+      "name": "Create Record - Cancelled",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_number\": \"{{batch_number}}\",\n  \"location\": \"Factory A\",\n  \"status\": \"Cancelled\",\n  \"note\": \"Created by mistake\"\n}"
+        },
+        "url": "{{base_url}}/api/records/"
+      }
+    },
+    {
+      "name": "Blockchain Status",
       "request": {
         "method": "GET",
-        "url": "{{base_url}}/api/search/?q=para"
+        "url": "{{base_url}}/api/blockchain/status/"
+      }
+    },
+    {
+      "name": "Blockchain Sync Audit",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/blockchain/sync-audit/?check_chain=false&only_problems=true"
+      }
+    },
+    {
+      "name": "Blockchain Lot",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/blockchain/lots/{{blockchain_lot_id}}/"
+      }
+    },
+    {
+      "name": "Blockchain Lot History",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/blockchain/lots/{{blockchain_lot_id}}/history/"
+      }
+    },
+    {
+      "name": "Blockchain Lot History - From Block",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/blockchain/lots/{{blockchain_lot_id}}/history/?from_block=0&to_block=latest"
       }
     }
   ]
