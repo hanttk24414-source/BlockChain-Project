@@ -647,17 +647,44 @@ python manage.py audit_blockchain_sync
 python manage.py audit_blockchain_sync --no-chain --only-problems
 ```
 
-Sync on-chain status events into MongoDB:
+Sync all supported smart-contract events into MongoDB:
 
 ```bash
-python manage.py sync_blockchain_events --from-block 0 --to-block latest
-python manage.py sync_blockchain_events --dry-run
+python manage.py sync_blockchain_events --max-chunks 100
+python manage.py sync_blockchain_events --dry-run --max-chunks 10
+python manage.py listen_blockchain_events --poll-interval 15 --max-chunks 100
 ```
 
-The command reads `CapNhatTrangThai` smart-contract events, stores them in
-`blockchain_hashes`, and uses `event_uid = tx_hash:log_index` so reruns are
-idempotent. If `--from-block` is omitted, syncing resumes from the latest block
-already stored in `blockchain_hashes`.
+The sync starts at `BLOCKCHAIN_DEPLOYMENT_BLOCK`, scans in ranges controlled by
+`BLOCKCHAIN_EVENT_CHUNK_SIZE`, and saves its checkpoint in
+`blockchain_sync_state`. Events are stored in `blockchain_hashes` with
+`event_uid = tx_hash:log_index`, so reruns are idempotent. The listener command
+keeps polling for new confirmed blocks until stopped with `Ctrl+C`.
+
+Supported events:
+
+```text
+CapNhatTrangThai
+NhaSanXuatAdded
+DonViKiemDinhAdded
+DonViVanChuyenAdded
+NhaThuocAdded
+RoleRevoked
+RoleActivated
+```
+
+Read persisted events:
+
+```http
+GET /api/blockchain/events/
+GET /api/blockchain/events/?event_name=RoleRevoked
+GET /api/blockchain/events/?lot_id=1
+GET /api/blockchain/lots/1/history/
+```
+
+`GET /api/batches/<batch_number>/history/` merges backend records and persisted
+blockchain events. Each history item includes `source: backend` or
+`source: blockchain`.
 
 ## Frontend Notes
 

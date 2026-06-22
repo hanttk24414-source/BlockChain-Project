@@ -202,6 +202,10 @@
               "if (json.data && json.data.id) {",
               "  pm.collectionVariables.set('created_medicine_id', json.data.id);",
               "  pm.collectionVariables.set('medicine_id', json.data.id);",
+              "  pm.collectionVariables.set('batch_number', pm.collectionVariables.get('new_batch_number'));",
+              "}",
+              "if (json.data && json.data.blockchain_lot_id) {",
+              "  pm.collectionVariables.set('blockchain_lot_id', json.data.blockchain_lot_id);",
               "}"
             ]
           }
@@ -279,13 +283,6 @@
       "request": {
         "method": "GET",
         "url": "{{base_url}}/api/batches/{{batch_number}}/history/"
-      }
-    },
-    {
-      "name": "Batch History - Paginated",
-      "request": {
-        "method": "GET",
-        "url": "{{base_url}}/api/batches/{{batch_number}}/history/?limit=3"
       }
     },
     {
@@ -422,10 +419,80 @@
       }
     },
     {
-      "name": "Blockchain Lot History - From Block",
+      "name": "All Persisted Blockchain Events",
       "request": {
         "method": "GET",
-        "url": "{{base_url}}/api/blockchain/lots/{{blockchain_lot_id}}/history/?from_block=0&to_block=latest"
+        "url": "{{base_url}}/api/blockchain/events/"
+      }
+    },
+    {
+      "name": "Persisted Status Events By Lot",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/api/blockchain/events/?event_name=CapNhatTrangThai&lot_id={{blockchain_lot_id}}"
+      }
+    },
+    {
+      "name": "Add Blockchain Role",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"role\": \"manufacturer\",\n  \"wallet\": \"0x0000000000000000000000000000000000000001\"\n}"
+        },
+        "url": "{{base_url}}/api/blockchain/roles/add/"
+      }
+    },
+    {
+      "name": "Revoke Blockchain Role",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"role\": \"inspector\",\n  \"id\": 2,\n  \"reason\": \"Role revoked by admin\"\n}"
+        },
+        "url": "{{base_url}}/api/blockchain/roles/revoke/"
+      }
+    },
+    {
+      "name": "Activate Blockchain Role",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"role\": \"logistics\",\n  \"id\": 3\n}"
+        },
+        "url": "{{base_url}}/api/blockchain/roles/activate/"
       }
     }
   ]

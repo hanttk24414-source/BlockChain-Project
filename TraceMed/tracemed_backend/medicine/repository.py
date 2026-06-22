@@ -514,7 +514,34 @@ class BlockchainHashRepository(BaseMongoRepository):
             self.collection.drop_index("uniq_blockchain_tx_hash")
 
     def find_by_batch_number(self, batch_number, limit=None):
-        return self.find_all({"batch_number": batch_number}, limit=limit)
+        return self.find_all(
+            {"batch_number": batch_number},
+            limit=limit,
+            sort=[("block_number", ASCENDING), ("log_index", ASCENDING)],
+        )
+
+    def find_by_lot_id(self, blockchain_lot_id, limit=None):
+        try:
+            lot_id = int(blockchain_lot_id)
+        except (TypeError, ValueError):
+            return []
+        return self.find_all(
+            {
+                "$or": [
+                    {"lot_id": lot_id},
+                    {"blockchain_lot_id": lot_id},
+                ]
+            },
+            limit=limit,
+            sort=[("block_number", ASCENDING), ("log_index", ASCENDING)],
+        )
+
+    def find_events(self, query=None, limit=500):
+        return self.find_all(
+            query or {},
+            limit=normalize_page_limit(limit, default=100, maximum=1000),
+            sort=[("block_number", ASCENDING), ("log_index", ASCENDING)],
+        )
 
     def find_by_tx_hash(self, tx_hash):
         return self.find_one({"tx_hash": tx_hash})
@@ -536,3 +563,35 @@ class BlockchainHashRepository(BaseMongoRepository):
             upsert=True,
         )
         return result.upserted_id is not None
+
+
+class BlockchainSyncStateRepository(BaseMongoRepository):
+    collection_name = "blockchain_sync_state"
+
+    def create_indexes(self):
+        return [
+            self.collection.create_index(
+                "sync_key",
+                unique=True,
+                name="uniq_blockchain_sync_key",
+            ),
+        ]
+
+    def get_state(self, sync_key):
+        return self.find_one({"sync_key": sync_key})
+
+    def save_checkpoint(self, sync_key, last_scanned_block):
+        return self.collection.update_one(
+            {"sync_key": sync_key},
+            {
+                "$set": {
+                    "last_scanned_block": int(last_scanned_block),
+                    "updated_at": timezone.now(),
+                },
+                "$setOnInsert": {
+                    "sync_key": sync_key,
+                    "created_at": timezone.now(),
+                },
+            },
+            upsert=True,
+        )

@@ -78,6 +78,11 @@ class FakeMedicineRepository:
             return dict(MEDICINE)
         return None
 
+    def find_by_blockchain_lot_id(self, blockchain_lot_id):
+        if int(blockchain_lot_id) == 1:
+            return {**MEDICINE, "blockchain_lot_id": 1}
+        return None
+
     def search(self, search_query, limit=50):
         if search_query in {MEDICINE["batch_number"], MEDICINE["medicine_code"], "Para"}:
             return [dict(MEDICINE)]
@@ -161,6 +166,32 @@ class FakeMedicineRecordRepository:
 
     def update_by_id(self, document_id, data):
         self.updated_payloads.append({"id": document_id, "data": dict(data)})
+
+
+class FakeBlockchainEventRepository:
+    events = [
+        {
+            "_id": "665f1f77bcf86cd799439055",
+            "event_name": "CapNhatTrangThai",
+            "batch_number": "BATCH001",
+            "lot_id": 1,
+            "stage": 3,
+            "stage_text": "InTransit",
+            "timestamp": 1710000000,
+            "tx_hash": "0xtx",
+            "block_number": 123,
+            "log_index": 1,
+        }
+    ]
+
+    def find_by_batch_number(self, batch_number, limit=None):
+        return [dict(item) for item in self.events if item.get("batch_number") == batch_number]
+
+    def find_by_lot_id(self, lot_id, limit=None):
+        return [dict(item) for item in self.events if item.get("lot_id") == int(lot_id)]
+
+    def find_events(self, query=None, limit=500):
+        return [dict(item) for item in self.events]
 
 
 class BlockchainServiceTests(TestCase):
@@ -598,6 +629,7 @@ class MedicineApiTests(TestCase):
         self.assertEqual(response.data["data"]["quality_status"], "Passed")
         self.assertEqual(response.data["data"]["blockchain_sync_status"], "disabled")
 
+    @patch("medicine.views.BlockchainHashRepository", FakeBlockchainEventRepository)
     @patch("medicine.views.MedicineRecordRepository", FakeMedicineRecordRepository)
     @patch("medicine.views.MedicineRepository", FakeMedicineRepository)
     def test_batch_history_returns_medicine_and_records(self):
@@ -607,6 +639,12 @@ class MedicineApiTests(TestCase):
         self.assertEqual(response.data["status"], "success")
         self.assertEqual(response.data["data"]["medicine"]["batch_number"], "BATCH001")
         self.assertEqual(response.data["data"]["history"][0]["batch_number"], "BATCH001")
+        self.assertEqual(response.data["data"]["backend_history_count"], 1)
+        self.assertEqual(response.data["data"]["blockchain_history_count"], 1)
+        self.assertEqual(
+            {item["source"] for item in response.data["data"]["history"]},
+            {"backend", "blockchain"},
+        )
 
     @patch("medicine.views.MedicineRecordRepository", FakeMedicineRecordRepository)
     @patch("medicine.views.MedicineRepository", FakeMedicineRepository)
@@ -686,6 +724,22 @@ class MedicineApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["data"]["stage_text"], "InTransit")
         service.get_batch.assert_called_once_with(1)
+
+    @patch("medicine.views.BlockchainHashRepository", FakeBlockchainEventRepository)
+    def test_blockchain_lot_history_reads_persisted_events(self):
+        response = self.client.get("/api/blockchain/lots/1/history/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["data"][0]["tx_hash"], "0xtx")
+
+    @patch("medicine.views.BlockchainHashRepository", FakeBlockchainEventRepository)
+    def test_blockchain_events_endpoint_lists_persisted_events(self):
+        response = self.client.get("/api/blockchain/events/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["data"][0]["event_name"], "CapNhatTrangThai")
 
     @patch("medicine.views.BlockchainService")
     def test_blockchain_role_add_requires_admin_role(self, service_class):
@@ -901,9 +955,9 @@ class SyncAuditServiceTests(TestCase):
 
 
 class BlockchainEventSyncServiceTests(TestCase):
-    def test_sync_status_events_upserts_chain_events_with_medicine_mapping(self):
+    def test_sync_events_chunks_upserts_and_checkpoints_with_medicine_mapping(self):
         blockchain_service = MagicMock()
-        blockchain_service.get_status_events.return_value = [
+        blockchain_service.get_events.return_value = [
             {
                 "event_name": "CapNhatTrangThai",
                 "lot_id": 1,
@@ -916,27 +970,68 @@ class BlockchainEventSyncServiceTests(TestCase):
             }
         ]
         event_repository = MagicMock()
-        event_repository.find_latest_event.return_value = {"block_number": 120}
+        event_repository.find_latest_event.return_value = None
         event_repository.upsert_event.return_value = True
         medicine_repository = MagicMock()
         medicine_repository.find_by_blockchain_lot_id.return_value = {
             **MEDICINE,
             "blockchain_lot_id": 1,
         }
+        state_repository = MagicMock()
+        state_repository.get_state.return_value = {"last_scanned_block": 120}
 
         payload = BlockchainEventSyncService(
             blockchain_service=blockchain_service,
             event_repository=event_repository,
             medicine_repository=medicine_repository,
-        ).sync_status_events()
+            state_repository=state_repository,
+            chunk_size=10,
+            deployment_block=100,
+        ).sync_events(to_block=130)
 
-        blockchain_service.get_status_events.assert_called_once_with(
-            from_block=120,
-            to_block="latest",
+        blockchain_service.get_events.assert_called_once_with(
+            from_block=121,
+            to_block=130,
+            event_names=(
+                "CapNhatTrangThai",
+                "NhaSanXuatAdded",
+                "DonViKiemDinhAdded",
+                "DonViVanChuyenAdded",
+                "NhaThuocAdded",
+                "RoleRevoked",
+                "RoleActivated",
+            ),
         )
         self.assertEqual(payload["fetched"], 1)
         self.assertEqual(payload["created"], 1)
+        self.assertEqual(payload["last_scanned_block"], 130)
+        state_repository.save_checkpoint.assert_called_once_with(
+            "all_contract_events",
+            130,
+        )
         saved_event = event_repository.upsert_event.call_args.args[0]
         self.assertEqual(saved_event["event_uid"], "0xtx:4")
         self.assertEqual(saved_event["batch_number"], "BATCH001")
         self.assertEqual(saved_event["medicine_id"], MEDICINE["_id"])
+
+    def test_sync_events_checkpoints_empty_chunks(self):
+        blockchain_service = MagicMock()
+        blockchain_service.get_events.return_value = []
+        event_repository = MagicMock()
+        event_repository.find_latest_event.return_value = None
+        state_repository = MagicMock()
+        state_repository.get_state.return_value = None
+
+        payload = BlockchainEventSyncService(
+            blockchain_service=blockchain_service,
+            event_repository=event_repository,
+            medicine_repository=MagicMock(),
+            state_repository=state_repository,
+            chunk_size=10,
+            deployment_block=100,
+        ).sync_events(to_block=119)
+
+        self.assertEqual(payload["chunks"], 2)
+        self.assertEqual(payload["fetched"], 0)
+        self.assertEqual(payload["last_scanned_block"], 119)
+        self.assertEqual(state_repository.save_checkpoint.call_count, 2)

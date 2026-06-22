@@ -1,7 +1,7 @@
 # TÀI LIỆU API TRACEMED BACKEND
 
-> Phiên bản tài liệu: 20/06/2026  
-> Nguồn đối chiếu: `medicine/urls.py`, views, serializers, permissions và Postman Collection của dự án.
+> Phiên bản tài liệu: 22/06/2026
+> Nguồn đối chiếu: routes, views, serializers, permissions, repositories, blockchain services, management commands và Postman Collection của dự án.
 
 ## 1. Thông tin chung
 
@@ -149,10 +149,11 @@ Các trạng thái đồng bộ blockchain:
 | 16 | `GET` | `/api/blockchain/status/` | Không | Trạng thái blockchain |
 | 17 | `GET` | `/api/blockchain/sync-audit/` | Không | Kiểm toán đồng bộ |
 | 18 | `GET` | `/api/blockchain/lots/{lot_id}/` | Không | Chi tiết lô on-chain |
-| 19 | `GET` | `/api/blockchain/lots/{lot_id}/history/` | Không | Sự kiện lô on-chain |
-| 20 | `POST` | `/api/blockchain/roles/add/` | JWT admin | Thêm ví vào role |
-| 21 | `POST` | `/api/blockchain/roles/revoke/` | JWT admin | Thu hồi role |
-| 22 | `POST` | `/api/blockchain/roles/activate/` | JWT admin | Kích hoạt lại role |
+| 19 | `GET` | `/api/blockchain/lots/{lot_id}/history/` | Không | Sự kiện đã đồng bộ theo lô on-chain |
+| 20 | `GET` | `/api/blockchain/events/` | Không | Danh sách sự kiện blockchain đã đồng bộ |
+| 21 | `POST` | `/api/blockchain/roles/add/` | JWT admin | Thêm ví vào role |
+| 22 | `POST` | `/api/blockchain/roles/revoke/` | JWT admin | Thu hồi role |
+| 23 | `POST` | `/api/blockchain/roles/activate/` | JWT admin | Kích hoạt lại role |
 
 ## 4. Health Check
 
@@ -548,22 +549,22 @@ Không tìm thấy mã lô trả `404 Batch not found`.
 ### 7.2 Lịch sử theo mã lô
 
 ```http
-GET /api/batches/{batch_number}/history/?limit=50&cursor=<next_cursor>
+GET /api/batches/{batch_number}/history/
 ```
 
-Lịch sử được sắp tăng dần theo `timestamp`.
+API ghép hai nguồn lịch sử đã lưu trong MongoDB:
+
+- Bản ghi hành trình trong `medicine_records`, có `source: "backend"`.
+- Sự kiện smart contract trong `blockchain_hashes`, có `source: "blockchain"`.
+
+Kết quả được sắp tăng dần theo `timestamp`; nếu không có timestamp hợp lệ thì dùng `block_number`. Phiên bản hiện tại trả toàn bộ lịch sử của lô và **không phân trang**; query `limit` hoặc `cursor` không được xử lý tại endpoint này.
 
 Response `200 OK`:
 
 ```json
 {
   "status": "success",
-  "count": 2,
-  "pagination": {
-    "limit": 50,
-    "has_more": false,
-    "next_cursor": null
-  },
+  "count": 3,
   "data": {
     "medicine": {
       "_id": "6a27d84bdb9d502b56be3b4e",
@@ -578,7 +579,8 @@ Response `200 OK`:
         "batch_number": "BATCH001",
         "location": "Factory A",
         "status": "Created",
-        "timestamp": "2026-06-13T07:27:00.216000"
+        "timestamp": "2026-06-13T07:27:00.216000",
+        "source": "backend"
       },
       {
         "_id": "<record-id-2>",
@@ -586,12 +588,31 @@ Response `200 OK`:
         "batch_number": "BATCH001",
         "location": "Factory A",
         "status": "Produced",
-        "timestamp": "2026-06-13T08:00:00.000000"
+        "timestamp": "2026-06-13T08:00:00.000000",
+        "source": "backend"
+      },
+      {
+        "event_name": "CapNhatTrangThai",
+        "event_uid": "0xabc:2",
+        "lot_id": 1,
+        "blockchain_lot_id": 1,
+        "batch_number": "BATCH001",
+        "stage": 2,
+        "stage_text": "Produced",
+        "tx_hash": "0xabc",
+        "block_number": 10974810,
+        "log_index": 2,
+        "timestamp": 1781312400,
+        "source": "blockchain"
       }
-    ]
+    ],
+    "backend_history_count": 2,
+    "blockchain_history_count": 1
   }
 }
 ```
+
+Sự kiện blockchain chỉ xuất hiện trong lịch sử lô sau khi được đồng bộ vào MongoDB và liên kết được với `batch_number`. Không tìm thấy lô thuốc trả `404 Batch not found`.
 
 ## 8. Supply Chain Record API
 
@@ -759,15 +780,106 @@ Lỗi cấu hình/kết nối/đọc contract trả `502 Cannot read blockchain 
 
 ```http
 GET /api/blockchain/lots/{blockchain_lot_id}/history/
-GET /api/blockchain/lots/{blockchain_lot_id}/history/?from_block=0&to_block=latest
 ```
 
-| Tham số | Mặc định | Mô tả |
-|---|---|---|
-| `from_block` | `0` | Block bắt đầu, phải chuyển được thành số nguyên |
-| `to_block` | `latest` | Block kết thúc hoặc `latest` |
+Endpoint này đọc các sự kiện **đã được đồng bộ vào MongoDB**, không gọi blockchain trực tiếp. Kết quả khớp khi document có `lot_id` hoặc `blockchain_lot_id` bằng ID trên URL và được sắp tăng dần theo `block_number`, `log_index`.
 
-Response `data` là mảng sự kiện gồm `event_name`, `lot_id`, `stage`, `stage_text`, `updated_by`, `timestamp`, `note`, `tx_hash`, `block_number`, `log_index`.
+Response `200 OK`:
+
+```json
+{
+  "status": "success",
+  "count": 1,
+  "data": [
+    {
+      "_id": "<mongodb-event-id>",
+      "event_uid": "0xabc:2",
+      "event_name": "CapNhatTrangThai",
+      "lot_id": 1,
+      "blockchain_lot_id": 1,
+      "stage": 2,
+      "stage_text": "Produced",
+      "updated_by": "0x1234...",
+      "timestamp": 1781312400,
+      "tx_hash": "0xabc",
+      "block_number": 10974810,
+      "log_index": 2
+    }
+  ]
+}
+```
+
+Nếu chưa đồng bộ hoặc không có sự kiện của lô, API trả `200 OK`, `count: 0`, `data: []`.
+
+### 9.5 Danh sách sự kiện blockchain đã đồng bộ
+
+```http
+GET /api/blockchain/events/
+GET /api/blockchain/events/?event_name=RoleRevoked
+GET /api/blockchain/events/?lot_id=1
+GET /api/blockchain/events/?wallet=0x1234...&limit=100
+```
+
+Endpoint đọc collection `blockchain_hashes`, không truy vấn trực tiếp smart contract.
+
+| Tham số | Bắt buộc | Mặc định | Mô tả |
+|---|:---:|---:|---|
+| `event_name` | Không | — | Lọc chính xác theo tên sự kiện |
+| `wallet` | Không | — | Lọc chính xác theo địa chỉ ví đã lưu |
+| `lot_id` | Không | — | Lọc theo `lot_id` hoặc `blockchain_lot_id`; phải là số nguyên |
+| `limit` | Không | `500` | Số sự kiện trả về, tối đa `1000` |
+
+Nếu không truyền `limit`, endpoint lấy tối đa `500` sự kiện. Nếu `limit` không hợp lệ hoặc nhỏ hơn `1`, backend dùng fallback `100`; nếu lớn hơn `1000`, backend tự cắt xuống `1000`.
+
+Các sự kiện được hỗ trợ:
+
+- `CapNhatTrangThai`
+- `NhaSanXuatAdded`
+- `DonViKiemDinhAdded`
+- `DonViVanChuyenAdded`
+- `NhaThuocAdded`
+- `RoleRevoked`
+- `RoleActivated`
+
+Kết quả được sắp tăng dần theo `block_number`, sau đó `log_index`.
+
+Response cho sự kiện cập nhật trạng thái:
+
+```json
+{
+  "status": "success",
+  "count": 1,
+  "data": [
+    {
+      "event_name": "CapNhatTrangThai",
+      "event_uid": "0xabc:2",
+      "lot_id": 1,
+      "blockchain_lot_id": 1,
+      "medicine_id": "<medicine-object-id>",
+      "batch_number": "BATCH001",
+      "medicine_code": "MED001",
+      "stage": 2,
+      "stage_text": "Produced",
+      "updated_by": "0x1234...",
+      "chain_timestamp": 1781312400,
+      "timestamp": 1781312400,
+      "note": "Manufacturing completed",
+      "tx_hash": "0xabc",
+      "block_number": 10974810,
+      "log_index": 2
+    }
+  ]
+}
+```
+
+Các sự kiện quản lý role có thêm các trường phù hợp như `event_args`, `wallet`, `role_id`, `reason`. Nếu `lot_id` không phải số nguyên, API trả `400`:
+
+```json
+{
+  "status": "error",
+  "message": "lot_id must be an integer"
+}
+```
 
 ## 10. Blockchain Role Management API
 
@@ -862,7 +974,67 @@ python manage.py backfill_medicine_search_fields
 
 Các mã lô có lịch sử mẫu: `BATCH001`, `BATCH002`, `BATCH003`.
 
-## 12. Hướng dẫn dùng Postman
+## 12. Đồng bộ sự kiện blockchain
+
+Các API `/api/blockchain/events/`, `/api/blockchain/lots/{lot_id}/history/` và phần sự kiện blockchain trong `/api/batches/{batch_number}/history/` chỉ đọc dữ liệu đã được lưu tại MongoDB. Vì vậy, Backend phải chạy tiến trình đồng bộ sự kiện để có dữ liệu mới.
+
+### 12.1 Cấu hình
+
+Các biến môi trường liên quan:
+
+| Biến | Mặc định hiện tại | Mô tả |
+|---|---:|---|
+| `BLOCKCHAIN_DEPLOYMENT_BLOCK` | `10974796` | Block triển khai contract, dùng làm điểm bắt đầu khi chưa có checkpoint |
+| `BLOCKCHAIN_EVENT_CHUNK_SIZE` | `10` | Số block được quét trong mỗi chunk; tối thiểu `1` |
+| `BLOCKCHAIN_EVENT_CONFIRMATIONS` | `2` | Số block mới nhất tạm thời chưa quét để giảm rủi ro chain reorganization |
+
+Checkpoint được lưu trong collection `blockchain_sync_state` với `sync_key = "all_contract_events"`. Mỗi sự kiện được lưu vào `blockchain_hashes` bằng khóa duy nhất `event_uid = tx_hash:log_index`, nên chạy lại cùng một khoảng block không tạo bản ghi trùng.
+
+Khi đồng bộ, backend cố gắng liên kết event với thuốc theo `blockchain_lot_id`/`lot_id`. Nếu thuốc chưa có `blockchain_lot_id`, service sẽ đọc tên lô trên smart contract, so khớp với `batch_number` trong MongoDB, rồi tự cập nhật lại `medicine.blockchain_lot_id` nếu tìm được batch tương ứng.
+
+Trước lần chạy đầu tiên, tạo index MongoDB:
+
+```powershell
+python manage.py ensure_mongo_indexes
+```
+
+### 12.2 Đồng bộ một lần
+
+```powershell
+python manage.py sync_blockchain_events --max-chunks 100
+```
+
+Các tùy chọn:
+
+| Tùy chọn | Mặc định | Mô tả |
+|---|---|---|
+| `--from-block <number>` | Checkpoint hoặc deployment block | Block bắt đầu |
+| `--to-block <number\|latest>` | `latest` | Block kết thúc; với `latest`, Backend trừ số confirmations |
+| `--max-chunks <number>` | Không giới hạn | Số chunk tối đa được quét trong một lần chạy |
+| `--dry-run` | Tắt | Đọc và in kết quả nhưng không ghi MongoDB/checkpoint |
+
+Sau khi chạy, command in summary gồm `from_block`, `to_block`, `fetched`, `created`, `existing`, `unmatched_lots`, `chunks`, `last_scanned_block` và `dry_run`.
+
+Ví dụ kiểm tra không ghi dữ liệu:
+
+```powershell
+python manage.py sync_blockchain_events --dry-run --max-chunks 10
+```
+
+### 12.3 Listener chạy liên tục
+
+```powershell
+python manage.py listen_blockchain_events --poll-interval 15 --max-chunks 100
+```
+
+| Tùy chọn | Mặc định | Mô tả |
+|---|---:|---|
+| `--poll-interval` | `15` giây | Khoảng nghỉ giữa hai lần polling; tối thiểu `1` giây |
+| `--max-chunks` | `100` | Số chunk tối đa trong mỗi lần polling; tối thiểu `1` |
+
+Dừng listener bằng `Ctrl+C`. Nếu listener dừng, các API đọc event vẫn hoạt động nhưng chỉ trả dữ liệu đã đồng bộ trước đó.
+
+## 13. Hướng dẫn dùng Postman
 
 1. Import file `postman_collection.json` vào Postman.
 2. Kiểm tra collection variable `base_url = http://localhost:8000`.
@@ -870,9 +1042,13 @@ Các mã lô có lịch sử mẫu: `BATCH001`, `BATCH002`, `BATCH003`.
 4. Chạy các request đọc dữ liệu hoặc request ghi phù hợp với role vừa đăng nhập.
 5. Với phân trang, lấy `pagination.next_cursor` của trang trước đưa vào query `cursor` của trang sau.
 
-Lưu ý: Postman Collection hiện có các API nghiệp vụ chính và blockchain read. Ba API quản lý blockchain role được mô tả đầy đủ trong tài liệu này nhưng chưa có request tương ứng trong collection.
+Lưu ý:
 
-## 13. Checklist kiểm thử nhanh
+- Postman Collection đã có request đọc toàn bộ event và lọc status event theo lot.
+- Endpoint lịch sử batch hiện trả toàn bộ kết quả và bỏ qua `limit`, `cursor`.
+- Ba request quản lý blockchain role yêu cầu đăng nhập bằng tài khoản `admin` trước khi chạy.
+
+## 14. Checklist kiểm thử nhanh
 
 - Login đúng/sai mật khẩu và refresh token đúng/sai.
 - Gọi `/api/auth/me/` khi có, thiếu và hết hạn token.
@@ -884,4 +1060,6 @@ Lưu ý: Postman Collection hiện có các API nghiệp vụ chính và blockch
 - Tạo record theo đúng/sai chuỗi trạng thái và đúng/sai role.
 - Khi blockchain tắt, xác nhận `blockchain_sync_status = disabled`.
 - Khi blockchain bật, kiểm tra tình huống giao dịch thành công/thất bại và đối chiếu sync audit.
-
+- Chạy event sync hai lần trên cùng khoảng block và xác nhận không phát sinh event trùng.
+- Kiểm tra `/api/blockchain/events/` với từng bộ lọc `event_name`, `wallet`, `lot_id`, `limit` và `lot_id` sai kiểu.
+- Đối chiếu lịch sử batch đã gộp, hai trường đếm nguồn và giá trị `source` của từng item.

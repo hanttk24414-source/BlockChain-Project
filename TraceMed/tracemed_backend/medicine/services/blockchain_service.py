@@ -4,7 +4,9 @@ from pathlib import Path
 from django.conf import settings
 from eth_abi import encode
 from eth_account.messages import encode_defunct
+from eth_utils import event_abi_to_log_topic
 from web3 import Web3
+from web3._utils.events import get_event_data
 
 
 STATUS_FUNCTIONS = {
@@ -35,6 +37,16 @@ RECALL_ROLE_BY_STAGE = {
     4: "pharmacy",
     5: "pharmacy",
 }
+
+BLOCKCHAIN_EVENT_NAMES = (
+    "CapNhatTrangThai",
+    "NhaSanXuatAdded",
+    "DonViKiemDinhAdded",
+    "DonViVanChuyenAdded",
+    "NhaThuocAdded",
+    "RoleRevoked",
+    "RoleActivated",
+)
 
 COUNTER_FIELDS = (
     "loThuoc",
@@ -483,12 +495,71 @@ class BlockchainService:
         return history
 
     def get_status_events(self, from_block=0, to_block="latest"):
+        return self.get_events(
+            from_block=from_block,
+            to_block=to_block,
+            event_names=("CapNhatTrangThai",),
+        )
+
+    def get_events(self, from_block=0, to_block="latest", event_names=None):
         contract = self.get_contract()
-        events = contract.events.CapNhatTrangThai().get_logs(
+        selected_names = set(event_names or BLOCKCHAIN_EVENT_NAMES)
+        event_abis = {
+            _topic_key(event_abi_to_log_topic(item)): item
+            for item in self.load_abi()
+            if item.get("type") == "event" and item.get("name") in selected_names
+        }
+        raw_logs = self.web3.eth.get_logs({
+            "address": contract.address,
+            "fromBlock": int(from_block),
+            "toBlock": to_block if to_block == "latest" else int(to_block),
+        })
+        payloads = []
+        for raw_log in raw_logs:
+            topics = raw_log.get("topics") or []
+            if not topics:
+                continue
+            topic = _topic_key(topics[0])
+            event_abi = event_abis.get(topic)
+            if event_abi is None:
+                continue
+            decoded_event = get_event_data(self.web3.codec, event_abi, raw_log)
+            payloads.append(self.event_payload(decoded_event))
+        payloads.sort(key=lambda item: (
+            item.get("block_number") or 0,
+            item.get("log_index") or 0,
+        ))
+        return payloads
+
+    def event_payload(self, event):
+        event_name = event.get("event") or "UnknownEvent"
+        if event_name == "CapNhatTrangThai":
+            return self.status_event_payload(event)
+
+        args = dict(event.get("args", {}))
+        chain_timestamp = args.get("thoiGian")
+        return {
+            "event_name": event_name,
+            "event_args": _json_safe(args),
+            "wallet": args.get("wallet"),
+            "role_id": args.get("id"),
+            "reason": args.get("lyDo"),
+            "chain_timestamp": chain_timestamp,
+            "timestamp": chain_timestamp,
+            "tx_hash": _hex_value(event.get("transactionHash")),
+            "block_number": event.get("blockNumber"),
+            "block_hash": _hex_value(event.get("blockHash")),
+            "log_index": event.get("logIndex"),
+            "transaction_index": event.get("transactionIndex"),
+        }
+
+    def get_event_logs(self, event_name, from_block=0, to_block="latest"):
+        contract = self.get_contract()
+        events = getattr(contract.events, event_name)().get_logs(
             from_block=from_block,
             to_block=to_block,
         )
-        return [self.status_event_payload(event) for event in events]
+        return [self.event_payload(event) for event in events]
 
     def status_event_payload(self, event):
         args = event.get("args", {})
@@ -577,6 +648,20 @@ def _hex_value(value):
     if hasattr(value, "hex"):
         return value.hex()
     return str(value)
+
+
+def _topic_key(value):
+    return str(_hex_value(value) or "").removeprefix("0x").lower()
+
+
+def _json_safe(value):
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, bytes) or hasattr(value, "hex"):
+        return _hex_value(value)
+    return value
 
 
 def _normalize_reason(value, default, min_length, label):

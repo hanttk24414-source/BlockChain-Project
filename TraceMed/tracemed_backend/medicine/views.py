@@ -6,7 +6,11 @@ from rest_framework.decorators import api_view, permission_classes
 from .auth_utils import user_roles
 from .constants import DEFAULT_MEDICINE_STATUS
 from .permissions import MedicineWritePermission, RecordWritePermission
-from .repository import MedicineRecordRepository, MedicineRepository
+from .repository import (
+    BlockchainHashRepository,
+    MedicineRecordRepository,
+    MedicineRepository,
+)
 from .responses import error_response, success_response
 from .serializers import MedicineRecordSerializer, MedicineSerializer
 from .services.blockchain_service import (
@@ -44,6 +48,16 @@ def _page_params(request):
         "limit": request.query_params.get("limit"),
         "cursor": request.query_params.get("cursor"),
     }
+
+
+def _history_sort_key(item):
+    timestamp = item.get("timestamp")
+    if hasattr(timestamp, "timestamp"):
+        return float(timestamp.timestamp())
+    try:
+        return float(timestamp)
+    except (TypeError, ValueError):
+        return float(item.get("block_number") or 0)
 
 
 @api_view(["GET", "POST"])
@@ -199,16 +213,28 @@ def medicine_search(request):
 def batch_history(request, batch_number):
     medicine_repo = MedicineRepository()
     record_repo = MedicineRecordRepository()
+    event_repo = BlockchainHashRepository()
 
     medicine = medicine_repo.find_by_batch_number(batch_number)
     if not medicine:
         return error_response("Batch not found", status_code=status.HTTP_404_NOT_FOUND)
 
-    page = record_repo.find_page_by_batch_number(batch_number, **_page_params(request))
+    records = record_repo.find_by_batch_number(batch_number)
+    blockchain_events = event_repo.find_by_batch_number(batch_number)
+    history = [
+        {**record, "source": "backend"}
+        for record in records
+    ] + [
+        {**event, "source": "blockchain"}
+        for event in blockchain_events
+    ]
+    history.sort(key=_history_sort_key)
     return success_response({
         "medicine": medicine,
-        "history": page["items"],
-    }, count=len(page["items"]), pagination=page["pagination"])
+        "history": history,
+        "backend_history_count": len(records),
+        "blockchain_history_count": len(blockchain_events),
+    }, count=len(history))
 
 
 @api_view(["GET"])
@@ -289,16 +315,36 @@ def blockchain_lot(request, blockchain_lot_id):
 
 @api_view(["GET"])
 def blockchain_lot_history(request, blockchain_lot_id):
-    try:
-        from_block = int(request.query_params.get("from_block", 0))
-        to_block = request.query_params.get("to_block", "latest")
-        payload = BlockchainService().get_history(blockchain_lot_id, from_block, to_block)
-    except (BlockchainConfigError, BlockchainTransactionError, ValueError) as exc:
-        return error_response(
-            "Cannot read blockchain lot history",
-            errors={"detail": str(exc)},
-            status_code=status.HTTP_502_BAD_GATEWAY,
-        )
+    payload = BlockchainHashRepository().find_by_lot_id(blockchain_lot_id)
+    return success_response(payload, count=len(payload))
+
+
+@api_view(["GET"])
+def blockchain_events(request):
+    query = {}
+    event_name = request.query_params.get("event_name")
+    wallet = request.query_params.get("wallet")
+    lot_id = request.query_params.get("lot_id")
+    if event_name:
+        query["event_name"] = event_name
+    if wallet:
+        query["wallet"] = wallet
+    if lot_id is not None:
+        try:
+            parsed_lot_id = int(lot_id)
+        except ValueError:
+            return error_response(
+                "lot_id must be an integer",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        query["$or"] = [
+            {"lot_id": parsed_lot_id},
+            {"blockchain_lot_id": parsed_lot_id},
+        ]
+    payload = BlockchainHashRepository().find_events(
+        query=query,
+        limit=request.query_params.get("limit", 500),
+    )
     return success_response(payload, count=len(payload))
 
 
