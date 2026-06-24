@@ -3,6 +3,8 @@ from unittest.mock import MagicMock, patch
 from bson import ObjectId
 from django.contrib.auth.models import Group, User
 from django.test import TestCase, override_settings
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from pymongo.errors import DuplicateKeyError
 from rest_framework.test import APIClient
 
@@ -409,6 +411,7 @@ class BlockchainServiceTests(TestCase):
 @override_settings(
     ALLOWED_HOSTS=["testserver", "localhost", "127.0.0.1"],
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    BLOCKCHAIN_ENABLED=False,
 )
 class MedicineApiTests(TestCase):
     def setUp(self):
@@ -430,10 +433,24 @@ class MedicineApiTests(TestCase):
         self.admin_user = User.objects.create_user(username="admin", password="pass123")
         self.admin_user.groups.add(Group.objects.get_or_create(name="admin")[0])
 
+    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32)
     def test_login_refresh_and_me_endpoints(self):
+        private_key = "0x" + "11" * 32
+        account = Account.from_key(private_key)
+
+        nonce_response = self.client.post(
+            "/api/auth/wallet/nonce/",
+            {"wallet": account.address},
+            format="json",
+        )
+        message = nonce_response.data["data"]["message"]
+        signature = Account.sign_message(
+            encode_defunct(text=message),
+            private_key=private_key,
+        ).signature.hex()
         login_response = self.client.post(
             "/api/auth/login/",
-            {"username": "manufacturer", "password": "pass123"},
+            {"wallet": account.address, "signature": signature},
             format="json",
         )
 
@@ -442,6 +459,7 @@ class MedicineApiTests(TestCase):
         self.assertIn("access", login_response.data["data"])
         self.assertIn("refresh", login_response.data["data"])
         self.assertEqual(login_response.data["data"]["user"]["roles"], ["manufacturer"])
+        self.assertEqual(login_response.data["data"]["auth_method"], "wallet")
 
         access = login_response.data["data"]["access"]
         refresh = login_response.data["data"]["refresh"]
@@ -451,7 +469,11 @@ class MedicineApiTests(TestCase):
         )
 
         self.assertEqual(me_response.status_code, 200)
-        self.assertEqual(me_response.data["data"]["username"], "manufacturer")
+        self.assertEqual(me_response.data["data"]["roles"], ["manufacturer"])
+        self.assertEqual(
+            me_response.data["data"]["wallet_address"].lower(),
+            account.address.lower(),
+        )
 
         refresh_response = self.client.post(
             "/api/auth/refresh/",
@@ -461,6 +483,61 @@ class MedicineApiTests(TestCase):
 
         self.assertEqual(refresh_response.status_code, 200)
         self.assertIn("access", refresh_response.data["data"])
+
+    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32)
+    def test_wallet_login_issues_jwt_for_configured_role_wallet(self):
+        private_key = "0x" + "11" * 32
+        account = Account.from_key(private_key)
+
+        nonce_response = self.client.post(
+            "/api/auth/wallet/nonce/",
+            {"wallet": account.address},
+            format="json",
+        )
+
+        self.assertEqual(nonce_response.status_code, 200)
+        self.assertEqual(nonce_response.data["data"]["role"], "manufacturer")
+
+        message = nonce_response.data["data"]["message"]
+        signature = Account.sign_message(
+            encode_defunct(text=message),
+            private_key=private_key,
+        ).signature.hex()
+        login_response = self.client.post(
+            "/api/auth/wallet-login/",
+            {"wallet": account.address, "signature": signature},
+            format="json",
+        )
+
+        self.assertEqual(login_response.status_code, 200)
+        self.assertEqual(login_response.data["data"]["role"], "manufacturer")
+        self.assertEqual(login_response.data["data"]["auth_method"], "wallet")
+        self.assertIn("access", login_response.data["data"])
+
+        access = login_response.data["data"]["access"]
+        me_response = self.client.get(
+            "/api/auth/me/",
+            HTTP_AUTHORIZATION=f"Bearer {access}",
+        )
+
+        self.assertEqual(me_response.status_code, 200)
+        self.assertEqual(me_response.data["data"]["roles"], ["manufacturer"])
+        self.assertEqual(
+            me_response.data["data"]["wallet_address"].lower(),
+            account.address.lower(),
+        )
+
+    def test_wallet_nonce_rejects_unconfigured_wallet(self):
+        account = Account.from_key("0x" + "22" * 32)
+
+        response = self.client.post(
+            "/api/auth/wallet/nonce/",
+            {"wallet": account.address},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["status"], "error")
 
     @patch("medicine.views.MedicineRepository", FakeMedicineRepository)
     def test_get_medicines_returns_consistent_response(self):

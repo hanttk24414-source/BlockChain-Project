@@ -43,6 +43,18 @@
     {
       "key": "refresh_token",
       "value": ""
+    },
+    {
+      "key": "wallet_address",
+      "value": "0x3213D3276C2d48b53766866A65aB4073F0219E4f"
+    },
+    {
+      "key": "wallet_login_message",
+      "value": ""
+    },
+    {
+      "key": "wallet_signature",
+      "value": ""
     }
   ],
   "item": [
@@ -54,7 +66,7 @@
       }
     },
     {
-      "name": "Login",
+      "name": "Login (MetaMask Signature)",
       "request": {
         "method": "POST",
         "header": [
@@ -65,9 +77,68 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"username\": \"manufacturer\",\n  \"password\": \"manufacturer123\"\n}"
+          "raw": "{\n  \"wallet\": \"{{wallet_address}}\",\n  \"signature\": \"{{wallet_signature}}\"\n}"
         },
         "url": "{{base_url}}/api/auth/login/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.access) pm.collectionVariables.set('access_token', json.data.access);",
+              "if (json.data && json.data.refresh) pm.collectionVariables.set('refresh_token', json.data.refresh);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wallet Login - Get Nonce",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"wallet\": \"{{wallet_address}}\"\n}"
+        },
+        "url": "{{base_url}}/api/auth/wallet/nonce/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json.data && json.data.message) pm.collectionVariables.set('wallet_login_message', json.data.message);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wallet Login - Submit Signature (Alias)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"wallet\": \"{{wallet_address}}\",\n  \"signature\": \"{{wallet_signature}}\"\n}"
+        },
+        "url": "{{base_url}}/api/auth/wallet-login/"
       },
       "event": [
         {

@@ -163,7 +163,45 @@ Response from the current local MongoDB seed:
 
 ## Auth APIs
 
-### Login
+### Login With MetaMask Wallet
+
+Use this flow when the frontend connects MetaMask or another EVM wallet. The
+wallet address is the user account. Backend still returns JWT tokens for API
+authorization, but the identity proof is the wallet signature.
+
+Step 1: request a login message.
+
+```http
+POST /api/auth/wallet/nonce/
+Content-Type: application/json
+```
+
+Body:
+
+```json
+{
+  "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f"
+}
+```
+
+Response:
+
+```json
+{
+  "status": "success",
+  "message": "Wallet login message created",
+  "data": {
+    "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+    "role": "manufacturer",
+    "message": "TraceMed Web3 login\nWallet: 0x...\nNonce: ...\nIssued At: ...",
+    "nonce": "...",
+    "expires_in": 300
+  }
+}
+```
+
+Step 2: frontend asks the wallet to sign `data.message`, then sends the
+signature back to the main login endpoint.
 
 ```http
 POST /api/auth/login/
@@ -174,8 +212,8 @@ Body:
 
 ```json
 {
-  "username": "manufacturer",
-  "password": "manufacturer123"
+  "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+  "signature": "0x..."
 }
 ```
 
@@ -184,21 +222,26 @@ Response:
 ```json
 {
   "status": "success",
-  "message": "Login successful",
+  "message": "Wallet login successful",
   "data": {
     "access": "<jwt-access-token>",
     "refresh": "<jwt-refresh-token>",
+    "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+    "role": "manufacturer",
+    "auth_method": "wallet",
     "user": {
-      "id": 1,
-      "username": "manufacturer",
-      "email": "manufacturer@tracemed.local",
+      "username": "wallet_0x3213d3276c2d48b53766866a65ab4073f0219e4f",
       "roles": ["manufacturer"],
-      "is_staff": false,
-      "is_superuser": false
+      "wallet_address": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+      "auth_method": "wallet"
     }
   }
 }
 ```
+
+Only configured role wallets can login this way. Unknown wallets return
+`400 Bad Request`. `/api/auth/wallet-login/` remains available as an alias, but
+frontend should use `/api/auth/login/`.
 
 ### Refresh Access Token
 
@@ -605,22 +648,25 @@ POST /api/blockchain/roles/activate/
 
 ## Demo Data
 
-Create demo auth roles and users:
+Create auth role groups for wallet authorization:
 
 ```bash
 python manage.py seed_auth_roles
 ```
 
-Demo users:
+Accounts are EVM wallets. Configure role wallets with these environment
+variables:
 
 ```text
-admin / admin123
-regulator / regulator123
-manufacturer / manufacturer123
-inspector / inspector123
-logistics / logistics123
-pharmacy / pharmacy123
+ADMIN_WALLET_ADDRESS
+MANUFACTURER_WALLET_ADDRESS
+INSPECTOR_WALLET_ADDRESS
+LOGISTICS_WALLET_ADDRESS
+PHARMACY_WALLET_ADDRESS
 ```
+
+If role private keys are configured for blockchain transactions, backend can
+derive the same wallet addresses from `*_PRIVATE_KEY`.
 
 Start MongoDB local before seeding medicine data, then run:
 

@@ -6,7 +6,9 @@ urlpatterns = [
     path('', views.index, name='index'),
 
     # Auth endpoints
+    path('api/auth/wallet/nonce/', auth_views.wallet_nonce_view, name='auth_wallet_nonce'),
     path('api/auth/login/', auth_views.login_view, name='auth_login'),
+    path('api/auth/wallet-login/', auth_views.wallet_login_view, name='auth_wallet_login'),
     path('api/auth/refresh/', auth_views.refresh_view, name='auth_refresh'),
     path('api/auth/me/', auth_views.me_view, name='auth_me'),
     

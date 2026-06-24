@@ -78,7 +78,25 @@ Important:
 
 ## 3. Auth Flow
 
-### Login
+### Login With MetaMask
+
+Wallet address is the TraceMed account identity. Frontend connects MetaMask,
+gets the current EVM wallet, asks backend for a message, lets MetaMask sign it,
+then submits the signature to the main login endpoint.
+
+Step 1: request login message.
+
+`POST /api/auth/wallet/nonce/`
+
+Request:
+
+```json
+{
+  "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f"
+}
+```
+
+Step 2: sign `data.message` with MetaMask, then login.
 
 `POST /api/auth/login/`
 
@@ -86,8 +104,8 @@ Request:
 
 ```json
 {
-  "username": "manufacturer",
-  "password": "manufacturer123"
+  "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+  "signature": "0x..."
 }
 ```
 
@@ -96,17 +114,18 @@ Response:
 ```json
 {
   "status": "success",
-  "message": "Login successful",
+  "message": "Wallet login successful",
   "data": {
     "access": "<jwt-access-token>",
     "refresh": "<jwt-refresh-token>",
+    "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+    "role": "manufacturer",
+    "auth_method": "wallet",
     "user": {
-      "id": 3,
-      "username": "manufacturer",
-      "email": "manufacturer@tracemed.local",
+      "username": "wallet_0x3213d3276c2d48b53766866a65ab4073f0219e4f",
       "roles": ["manufacturer"],
-      "is_staff": false,
-      "is_superuser": false
+      "wallet_address": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+      "auth_method": "wallet"
     }
   }
 }
@@ -560,7 +579,7 @@ These are useful for admin/demo/debug screens. They are read-only.
 
 These API groupings map well to frontend pages/modules:
 
-- Login page: `POST /api/auth/login/`
+- Login page: `POST /api/auth/wallet/nonce/` then `POST /api/auth/login/`
 - Session bootstrap: `GET /api/auth/me/`
 - Medicine list page: `GET /api/medicines/`
 - Medicine detail page: `GET /api/medicines/<id>/`
@@ -571,18 +590,21 @@ These API groupings map well to frontend pages/modules:
 - Public trace page: `GET /api/batches/<batch_number>/history/`
 - Admin diagnostics page: blockchain read endpoints
 
-## 11. Demo Accounts for Local FE Testing
+## 11. Demo Wallet Roles for Local FE Testing
 
-These are created by `python manage.py seed_auth_roles`.
+`python manage.py seed_auth_roles` creates role groups only. Accounts are EVM
+wallets configured by backend environment variables.
 
-| Role | Username | Password |
-| --- | --- | --- |
-| admin | `admin` | `admin123` |
-| regulator | `regulator` | `regulator123` |
-| manufacturer | `manufacturer` | `manufacturer123` |
-| inspector | `inspector` | `inspector123` |
-| logistics | `logistics` | `logistics123` |
-| pharmacy | `pharmacy` | `pharmacy123` |
+| Role | Wallet env |
+| --- | --- |
+| admin | `ADMIN_WALLET_ADDRESS` |
+| manufacturer | `MANUFACTURER_WALLET_ADDRESS` |
+| inspector | `INSPECTOR_WALLET_ADDRESS` |
+| logistics | `LOGISTICS_WALLET_ADDRESS` |
+| pharmacy | `PHARMACY_WALLET_ADDRESS` |
+
+If backend private keys are configured for blockchain transactions, backend can
+derive the same role wallets from `*_PRIVATE_KEY`.
 
 ## 12. Suggested FE Integration Checklist
 
