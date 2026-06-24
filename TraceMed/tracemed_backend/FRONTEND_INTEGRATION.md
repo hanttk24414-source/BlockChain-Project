@@ -1,26 +1,27 @@
 # TraceMed Frontend Integration Notes
 
-This file is a frontend-focused handoff based on the current backend code in:
+Last verified against backend code on June 24, 2026.
+
+This file is the FE-focused handoff for the current backend implementation in:
 
 - `tracemed_backend/settings.py`
-- `tracemed_backend/urls.py`
 - `medicine/urls.py`
 - `medicine/views.py`
 - `medicine/auth_views.py`
 - `medicine/auth_serializers.py`
 - `medicine/serializers.py`
-- `medicine/permissions.py`
+- `medicine/constants.py`
 - `medicine/repository.py`
 - `medicine/services/*.py`
 
 ## 1. Quick Start
 
 - Local API base URL: `http://localhost:8000`
-- Main API format: `application/json`
-- Auth mode: JWT Bearer token
-- Main data store: MongoDB
-- Blockchain is optional and controlled by `BLOCKCHAIN_ENABLED`
-- FE can call `GET /api/blockchain/status/` to know whether blockchain-specific UX rules should apply
+- Main content type: `application/json`
+- Auth mode: wallet login + JWT Bearer token
+- Main database: MongoDB
+- Blockchain writes are optional and controlled by `BLOCKCHAIN_ENABLED`
+- FE can call `GET /api/blockchain/status/` to decide whether blockchain-specific UX should be shown
 
 Default frontend origins allowed by backend:
 
@@ -29,17 +30,17 @@ Default frontend origins allowed by backend:
 - `http://localhost:5173`
 - `http://127.0.0.1:5173`
 
-Suggested frontend env:
+Suggested FE env:
 
 ```env
 VITE_API_BASE_URL=http://localhost:8000
 ```
 
-Never put blockchain private keys or backend-only secrets in the frontend app.
+Never put backend private keys or other backend-only secrets in the frontend app.
 
 ## 2. Common Response Shapes
 
-Success response:
+Typical success response:
 
 ```json
 {
@@ -55,7 +56,7 @@ Success response:
 }
 ```
 
-Error response used by most custom endpoints:
+Typical custom error response:
 
 ```json
 {
@@ -68,7 +69,7 @@ Error response used by most custom endpoints:
 Important:
 
 - Not every success response includes `message`, `count`, `pagination`, or `data`.
-- Some auth/permission failures can come from Django REST Framework as:
+- Some auth and permission failures can still come from DRF as:
 
 ```json
 {
@@ -78,17 +79,22 @@ Important:
 
 ## 3. Auth Flow
 
-### Login With MetaMask
+The backend now uses wallet-based login. The recommended FE flow is:
 
-Wallet address is the TraceMed account identity. Frontend connects MetaMask,
-gets the current EVM wallet, asks backend for a message, lets MetaMask sign it,
-then submits the signature to the main login endpoint.
+1. Connect MetaMask and get the active wallet address.
+2. Ask backend for a nonce message.
+3. Sign the exact returned message string with MetaMask.
+4. Send wallet + signature to backend login.
+5. Store `access`, `refresh`, and the returned user payload.
 
-Step 1: request login message.
+### Request nonce message
 
-`POST /api/auth/wallet/nonce/`
+Use either:
 
-Request:
+- `GET /api/auth/wallet/nonce/?wallet=<wallet>`
+- `POST /api/auth/wallet/nonce/`
+
+Example request body for `POST`:
 
 ```json
 {
@@ -96,11 +102,40 @@ Request:
 }
 ```
 
-Step 2: sign `data.message` with MetaMask, then login.
+Example response:
 
-`POST /api/auth/login/`
+```json
+{
+  "status": "success",
+  "message": "Wallet login message created",
+  "data": {
+    "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
+    "role": "manufacturer",
+    "role_source": "contract",
+    "message": "TraceMed Web3 login\nWallet: 0x3213D3276C2d48b53766866A65aB4073F0219E4f\nNonce: ...\nIssued At: 2026-06-24T10:20:30.000000+00:00",
+    "nonce": "...",
+    "expires_in": 300
+  }
+}
+```
 
-Request:
+Notes:
+
+- `wallet` is normalized to checksum format by backend.
+- `role_source` is typically `contract` or `env`.
+- `expires_in` comes from `WALLET_AUTH_NONCE_TTL_SECONDS`, default `300`.
+
+### Login with signed message
+
+Canonical endpoint:
+
+- `POST /api/auth/login/`
+
+Equivalent alias:
+
+- `POST /api/auth/wallet-login/`
+
+Example request:
 
 ```json
 {
@@ -109,7 +144,7 @@ Request:
 }
 ```
 
-Response:
+Example response:
 
 ```json
 {
@@ -120,10 +155,15 @@ Response:
     "refresh": "<jwt-refresh-token>",
     "wallet": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
     "role": "manufacturer",
+    "role_source": "contract",
     "auth_method": "wallet",
     "user": {
+      "id": 3,
       "username": "wallet_0x3213d3276c2d48b53766866a65ab4073f0219e4f",
+      "email": "",
       "roles": ["manufacturer"],
+      "is_staff": false,
+      "is_superuser": false,
       "wallet_address": "0x3213D3276C2d48b53766866A65aB4073F0219E4f",
       "auth_method": "wallet"
     }
@@ -131,9 +171,15 @@ Response:
 }
 ```
 
+FE signing note:
+
+- Sign the exact `data.message` string from the nonce endpoint.
+- Do not trim, reformat, or rebuild the message client-side.
+- `ethers.js` `signer.signMessage(message)` or MetaMask `personal_sign` on the raw string should match this backend flow.
+
 ### Refresh token
 
-`POST /api/auth/refresh/`
+- `POST /api/auth/refresh/`
 
 Request:
 
@@ -157,7 +203,7 @@ Response:
 
 ### Current user
 
-`GET /api/auth/me/`
+- `GET /api/auth/me/`
 
 Header:
 
@@ -165,21 +211,21 @@ Header:
 Authorization: Bearer <access-token>
 ```
 
-Response returns the same `user` shape used in login.
+For wallet users, `data` includes `wallet_address` and `auth_method: "wallet"`.
 
-### Frontend auth notes
+### FE auth notes
 
 - Store both `access` and `refresh`.
 - Send `Authorization: Bearer <access>` for protected write APIs.
 - On `401`, refresh once and retry. If refresh fails, log the user out.
-- Use `user.roles` to decide which UI actions to show.
+- Use `user.roles` to decide which write actions to show.
+- There is no username/password login in the current backend code.
 
 ## 4. Roles and Permissions
 
 Valid roles:
 
 - `admin`
-- `regulator`
 - `manufacturer`
 - `inspector`
 - `logistics`
@@ -188,8 +234,8 @@ Valid roles:
 Access rules:
 
 - Public read: medicines list/detail, search, QR lookup, batch history, record list, blockchain read endpoints
-- Medicine create/update/delete: `admin`, `regulator`, `manufacturer`
-- Record create: any authenticated user with one of the six roles above
+- Medicine create/update/delete: `admin`, `manufacturer`
+- Record create: `admin`, `manufacturer`, `inspector`, `logistics`, `pharmacy`
 - `GET /api/auth/me/`: authenticated user only
 - Blockchain role management: backend user must have `admin`
 
@@ -205,7 +251,7 @@ Extra rule when blockchain is enabled:
   - `Cancelled`: `manufacturer`
   - `Recalled`: depends on the current lot stage owner
 
-If blockchain is disabled, record creation does not enforce the status-specific role mapping above.
+If blockchain is disabled, record creation does not enforce the status-specific mapping above.
 
 ## 5. Enums FE Should Reuse
 
@@ -226,12 +272,17 @@ type MedicineStatus =
 ### Blockchain sync status
 
 ```ts
-type BlockchainSyncStatus = "disabled" | "synced" | "failed" | "skipped";
+type BlockchainSyncStatus =
+  | "disabled"
+  | "pending"
+  | "synced"
+  | "failed"
+  | "skipped";
 ```
 
 ## 6. Useful Data Shapes
 
-### API envelopes
+### Common envelopes
 
 ```ts
 type ApiSuccess<T> = {
@@ -253,7 +304,7 @@ type ApiError = {
 };
 ```
 
-### User
+### Auth types
 
 ```ts
 type AuthUser = {
@@ -263,12 +314,33 @@ type AuthUser = {
   roles: string[];
   is_staff: boolean;
   is_superuser: boolean;
+  wallet_address?: string;
+  auth_method?: "wallet";
+};
+
+type WalletNoncePayload = {
+  wallet: string;
+  role: "admin" | "manufacturer" | "inspector" | "logistics" | "pharmacy";
+  role_source: "contract" | "env" | "unknown" | string;
+  message: string;
+  nonce: string;
+  expires_in: number;
+};
+
+type WalletLoginPayload = {
+  access: string;
+  refresh: string;
+  wallet: string;
+  role: "admin" | "manufacturer" | "inspector" | "logistics" | "pharmacy";
+  role_source: "contract" | "env" | "unknown" | string;
+  auth_method: "wallet";
+  user: AuthUser;
 };
 ```
 
 ### Medicine list item
 
-`GET /api/medicines/` and `GET /api/search/` return a lightweight projection.
+`GET /api/medicines/` and `GET /api/search/` use a lightweight projection.
 
 ```ts
 type MedicineListItem = {
@@ -289,7 +361,7 @@ type MedicineListItem = {
 };
 ```
 
-### Full medicine detail / QR payload
+### Medicine detail
 
 ```ts
 type MedicineDetail = {
@@ -315,6 +387,7 @@ type MedicineDetail = {
   blockchain_lot_id?: number | null;
   blockchain_sync_status?: BlockchainSyncStatus | string;
   blockchain_error?: string;
+  blockchain_job_id?: string;
   timestamp?: string;
   created_at?: string;
   updated_at?: string;
@@ -339,9 +412,48 @@ type MedicineRecord = {
   blockchain_lot_id?: number | null;
   blockchain_sync_status?: BlockchainSyncStatus | string;
   blockchain_error?: string;
+  blockchain_job_id?: string;
   note?: string;
   created_at?: string;
   updated_at?: string;
+};
+```
+
+### Batch QR payload
+
+`GET /api/batches/<batch_number>/qr/` returns a richer payload than medicine list.
+
+```ts
+type BatchQrPayload = {
+  medicine_code?: string;
+  batch_number: string;
+  name: string;
+  generic_name?: string;
+  dosage_form?: string;
+  strength?: string;
+  category?: string;
+  manufacturer: string;
+  manufacture_date?: string;
+  expiration_date: string;
+  storage_condition?: string;
+  quality_status?: string;
+  status: MedicineStatus;
+  location?: string;
+  temperature?: number | null;
+  humidity?: number | null;
+  blockchain_hash?: string;
+  blockchain_lot_id?: number | null;
+  blockchain_sync_status?: BlockchainSyncStatus | string;
+  blockchain_job_id?: string;
+  blockchain_tx_url?: string | null;
+  contract_url?: string | null;
+  blockchain_verification?: {
+    sync_status: BlockchainSyncStatus | string;
+    has_tx: boolean;
+    has_lot_id: boolean;
+    tx_url: string | null;
+    contract_url: string | null;
+  };
 };
 ```
 
@@ -350,7 +462,7 @@ type MedicineRecord = {
 `GET /api/batches/<batch_number>/history/` returns a mixed array:
 
 - backend records with `source: "backend"`
-- synced blockchain events with `source: "blockchain"`
+- persisted blockchain events with `source: "blockchain"`
 
 ```ts
 type BatchHistoryItem = {
@@ -371,7 +483,7 @@ Important:
 
 - Backend record timestamps are serialized datetimes.
 - Blockchain events may use Unix timestamp numbers.
-- FE should normalize timestamps before displaying them.
+- FE should normalize timestamps before displaying or sorting mixed history items.
 
 ## 7. Endpoints FE Will Use Most
 
@@ -391,7 +503,7 @@ Notes:
 
 - Cursor-based pagination
 - Default `limit=50`, max `100`
-- Data is a lightweight list projection, not the full document
+- Data uses the lightweight list projection
 
 #### Get medicine detail
 
@@ -426,7 +538,25 @@ Important:
 - `medicine_code` is optional but unique when present
 - Date fields use `YYYY-MM-DD`
 - Successful create returns only the new `id`, not the full document
-- If blockchain is enabled and transaction fails, data can still be saved with a warning state
+- When blockchain is enabled, the API queues background work and returns:
+  - `blockchain_sync_status: "pending"`
+  - `blockchain_error: ""`
+  - `blockchain_job_id`
+
+Typical enabled response:
+
+```json
+{
+  "status": "success",
+  "message": "Medicine added; blockchain sync queued",
+  "data": {
+    "id": "<new-medicine-id>",
+    "blockchain_sync_status": "pending",
+    "blockchain_error": "",
+    "blockchain_job_id": "<job-id>"
+  }
+}
+```
 
 #### Update medicine
 
@@ -436,7 +566,8 @@ Important:
 Notes:
 
 - Backend accepts partial updates even though the method is `PUT`
-- Response usually only contains a success message
+- Response usually contains only a success message
+- `Medicine unchanged` is a valid successful response
 
 #### Delete medicine
 
@@ -445,7 +576,8 @@ Notes:
 
 Note:
 
-- This only deletes the medicine document. Related history records are not auto-deleted by current code.
+- This deletes only the medicine document.
+- Related history records are not auto-deleted by current code.
 
 ### Search
 
@@ -456,6 +588,7 @@ Notes:
 
 - Exact match is tried first for `batch_number` and `medicine_code`
 - Fallback is normalized prefix search across name, generic name, manufacturer, batch number, medicine code, and category
+- Search normalization removes accents and lowercases internally, so FE can send the raw user input
 - Empty `q` returns `400`
 
 ### Records
@@ -478,7 +611,7 @@ Notes:
 Notes:
 
 - `medicine_id` is the medicine Mongo `_id`
-- No records returns `200` with an empty array
+- No records returns `200` with `data: []`
 
 #### Create record
 
@@ -501,12 +634,31 @@ Notes:
 - `batch_number` must already exist in medicines
 - Successful create returns only the new `id`
 - Backend also updates the medicine current state from the record
+- When blockchain is enabled, the API queues background work and returns:
+  - `blockchain_sync_status: "pending"`
+  - `blockchain_error: ""`
+  - `blockchain_job_id`
+
+Typical enabled response:
+
+```json
+{
+  "status": "success",
+  "message": "Record added; blockchain sync queued",
+  "data": {
+    "id": "<new-record-id>",
+    "blockchain_sync_status": "pending",
+    "blockchain_error": "",
+    "blockchain_job_id": "<job-id>"
+  }
+}
+```
 
 Blockchain-specific behavior:
 
 - `Recalled` uses `note` as the reason and needs at least 10 characters
 - `Cancelled` uses `note` as the reason and needs at least 5 characters
-- Failed blockchain sync does not always mean record creation failed in MongoDB
+- If the worker later fails, the record still exists in MongoDB and its sync status becomes `failed`
 
 ### QR and batch history
 
@@ -516,6 +668,14 @@ Blockchain-specific behavior:
 - Public
 
 Use this for public QR pages. The lookup key is `batch_number`, not `medicine_id`.
+
+FE-specific note:
+
+- This endpoint also returns:
+  - `blockchain_job_id`
+  - `blockchain_tx_url`
+  - `contract_url`
+  - `blockchain_verification`
 
 #### Batch history
 
@@ -541,11 +701,15 @@ Notes:
 - `GET /api/blockchain/lots/<blockchain_lot_id>/history/`
 - `GET /api/blockchain/events/`
 
-These are useful for admin/demo/debug screens. They are read-only.
+These are useful for admin, demo, and debug screens.
+
+Important:
+
+- `GET /api/blockchain/status/` is public, but the backend hides `private_key_set` and `role_private_keys_set` unless the current user has the `admin` role.
 
 ## 8. Input Rules FE Should Respect
 
-### Medicine create/update
+### Medicine create and update
 
 - `name`: required on create
 - `manufacturer`: required on create
@@ -553,6 +717,14 @@ These are useful for admin/demo/debug screens. They are read-only.
 - `expiration_date`: required on create, format `YYYY-MM-DD`
 - `manufacture_date`: optional, format `YYYY-MM-DD`
 - `status`: optional on create, defaults to `Created`
+
+Do not send these as user-editable fields:
+
+- `blockchain_hash`
+- `blockchain_lot_id`
+- `blockchain_sync_status`
+- `blockchain_error`
+- `blockchain_job_id`
 
 ### Record create
 
@@ -564,6 +736,10 @@ These are useful for admin/demo/debug screens. They are read-only.
 - `quality_status`: optional string
 - `note`: optional string, but required in practice for some blockchain actions
 
+Advanced field:
+
+- `blockchain_signature`: optional write-only field; FE normally does not need to send it unless the backend flow explicitly asks for it
+
 ## 9. FE Edge Cases to Handle
 
 - Create responses return `data.id`, while normal documents use `_id`.
@@ -572,28 +748,42 @@ These are useful for admin/demo/debug screens. They are read-only.
 - Duplicate `batch_number` or `medicine_code` returns `409`.
 - `GET /api/records/<medicine_id>/` can succeed with `data: []`.
 - `GET /api/batches/<batch_number>/history/` mixes backend records and blockchain events with different field shapes.
-- A successful write can still include blockchain sync problems such as `blockchain_sync_status: "failed"`.
+- A successful write can return `blockchain_sync_status: "pending"` before the worker finishes.
+- There is no public API endpoint for querying a blockchain job directly by `blockchain_job_id`.
 - When blockchain is enabled, some writes can return `403` even if the user is authenticated, because the role does not match the requested status transition.
 
-## 10. Recommended FE Screens
+## 10. Recommended FE Behavior for Pending Blockchain Writes
 
-These API groupings map well to frontend pages/modules:
+When a create API returns `blockchain_sync_status: "pending"`:
 
-- Login page: `POST /api/auth/wallet/nonce/` then `POST /api/auth/login/`
+1. Treat the main create action as accepted, not failed.
+2. Show a "Queued for blockchain sync" state in UI.
+3. Navigate to detail or refresh the related detail page.
+4. Poll the document you already have access to:
+   - medicine detail
+   - records list
+   - QR lookup
+   - batch history
+5. Stop polling when the status changes from `pending` to `synced`, `failed`, or `skipped`.
+
+## 11. Recommended FE Screens
+
+- Login page: request nonce, sign message, then call wallet login
 - Session bootstrap: `GET /api/auth/me/`
 - Medicine list page: `GET /api/medicines/`
 - Medicine detail page: `GET /api/medicines/<id>/`
-- Medicine create/edit page: `POST` and `PUT /api/medicines/...`
-- Search bar / quick lookup: `GET /api/search/?q=...`
+- Medicine create and edit page: `POST` and `PUT /api/medicines/...`
+- Search bar or quick lookup: `GET /api/search/?q=...`
 - Supply chain history page: `GET /api/records/<medicine_id>/`
 - Public QR page: `GET /api/batches/<batch_number>/qr/`
 - Public trace page: `GET /api/batches/<batch_number>/history/`
 - Admin diagnostics page: blockchain read endpoints
 
-## 11. Demo Wallet Roles for Local FE Testing
+## 12. Demo Wallet Roles for Local FE Testing
 
-`python manage.py seed_auth_roles` creates role groups only. Accounts are EVM
-wallets configured by backend environment variables.
+`python manage.py seed_auth_roles` creates Django groups only.
+
+Wallet identities are configured from backend environment variables:
 
 | Role | Wallet env |
 | --- | --- |
@@ -603,16 +793,22 @@ wallets configured by backend environment variables.
 | logistics | `LOGISTICS_WALLET_ADDRESS` |
 | pharmacy | `PHARMACY_WALLET_ADDRESS` |
 
-If backend private keys are configured for blockchain transactions, backend can
-derive the same role wallets from `*_PRIVATE_KEY`.
+Role resolution behavior is controlled by:
 
-## 12. Suggested FE Integration Checklist
+- `WALLET_AUTH_ROLE_SOURCE=contract`
+- `WALLET_AUTH_ROLE_SOURCE=env`
+- `WALLET_AUTH_ROLE_SOURCE=hybrid`
 
-- Save `access`, `refresh`, and `user.roles` after login
-- Add a single API client that injects the bearer token
+If private keys are configured server-side, backend can also derive the matching role wallets from `*_PRIVATE_KEY`.
+
+## 13. Suggested FE Integration Checklist
+
+- Save `access`, `refresh`, `user.roles`, and `wallet_address` after login
+- Build one shared API client that injects the bearer token
 - Add one refresh-token retry path for `401`
 - Reuse shared enums for `status` and `blockchain_sync_status`
 - Normalize `_id` and `id` handling in client models
-- Normalize timestamps before rendering history items
-- Treat blockchain sync failures as warning states, not always as hard create failures
-- Use `batch_number` as the public QR/tracing key
+- Normalize timestamps before rendering mixed history items
+- Treat `pending` as an accepted async state, not as a failed create
+- Use `batch_number` as the public QR and trace lookup key
+- Use QR endpoint verification URLs for public blockchain proof links

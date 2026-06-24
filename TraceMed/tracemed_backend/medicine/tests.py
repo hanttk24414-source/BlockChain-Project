@@ -16,6 +16,8 @@ from .services.blockchain_service import (
     record_status_on_chain,
 )
 from .services.blockchain_event_sync_service import BlockchainEventSyncService
+from .services.blockchain_job_service import BlockchainJobService
+from .services.blockchain_reconciliation_service import BlockchainReconciliationService
 from .services.sync_audit_service import SyncAuditService
 
 
@@ -194,6 +196,53 @@ class FakeBlockchainEventRepository:
 
     def find_events(self, query=None, limit=500):
         return [dict(item) for item in self.events]
+
+
+class FakeBlockchainJobService:
+    enqueued = []
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def enqueue_create_lot(self, medicine_id, medicine):
+        payload = {
+            "job_type": "create_lot",
+            "medicine_id": medicine_id,
+            "medicine": dict(medicine),
+        }
+        self.enqueued.append(payload)
+        return "job-create"
+
+    def enqueue_record_status(self, medicine_id, record_id, medicine, record):
+        payload = {
+            "job_type": "record_status",
+            "medicine_id": medicine_id,
+            "record_id": record_id,
+            "medicine": dict(medicine),
+            "record": dict(record),
+        }
+        self.enqueued.append(payload)
+        return "job-record"
+
+
+class FakeBlockchainJobRepository:
+    def __init__(self, jobs=None):
+        self.jobs = jobs or []
+        self.synced = []
+        self.failed = []
+        self.processing = []
+
+    def find_pending(self, limit=20):
+        return list(self.jobs)[:limit]
+
+    def mark_processing(self, job_id):
+        self.processing.append(job_id)
+
+    def mark_synced(self, job_id, result=None):
+        self.synced.append({"id": job_id, "result": dict(result or {})})
+
+    def mark_failed(self, job_id, error, retry=False):
+        self.failed.append({"id": job_id, "error": str(error), "retry": retry})
 
 
 class BlockchainServiceTests(TestCase):
@@ -412,6 +461,7 @@ class BlockchainServiceTests(TestCase):
     ALLOWED_HOSTS=["testserver", "localhost", "127.0.0.1"],
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
     BLOCKCHAIN_ENABLED=False,
+    WALLET_AUTH_ROLE_SOURCE="env",
 )
 class MedicineApiTests(TestCase):
     def setUp(self):
@@ -421,6 +471,7 @@ class MedicineApiTests(TestCase):
         FakeMedicineRepository.should_duplicate = False
         FakeMedicineRecordRepository.created_payloads = []
         FakeMedicineRecordRepository.updated_payloads = []
+        FakeBlockchainJobService.enqueued = []
         self.manufacturer_group, _ = Group.objects.get_or_create(name="manufacturer")
         self.inspector_group, _ = Group.objects.get_or_create(name="inspector")
         self.pharmacy_group, _ = Group.objects.get_or_create(name="pharmacy")
@@ -433,7 +484,7 @@ class MedicineApiTests(TestCase):
         self.admin_user = User.objects.create_user(username="admin", password="pass123")
         self.admin_user.groups.add(Group.objects.get_or_create(name="admin")[0])
 
-    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32)
+    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32, WALLET_AUTH_ROLE_SOURCE="env")
     def test_login_refresh_and_me_endpoints(self):
         private_key = "0x" + "11" * 32
         account = Account.from_key(private_key)
@@ -484,7 +535,7 @@ class MedicineApiTests(TestCase):
         self.assertEqual(refresh_response.status_code, 200)
         self.assertIn("access", refresh_response.data["data"])
 
-    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32)
+    @override_settings(MANUFACTURER_PRIVATE_KEY="0x" + "11" * 32, WALLET_AUTH_ROLE_SOURCE="env")
     def test_wallet_login_issues_jwt_for_configured_role_wallet(self):
         private_key = "0x" + "11" * 32
         account = Account.from_key(private_key)
@@ -590,12 +641,9 @@ class MedicineApiTests(TestCase):
         )
 
     @override_settings(BLOCKCHAIN_ENABLED=True)
-    @patch(
-        "medicine.services.medicine_service.create_lot_on_chain",
-        side_effect=BlockchainTransactionError("chain down"),
-    )
+    @patch("medicine.services.medicine_service.BlockchainJobService", FakeBlockchainJobService)
     @patch("medicine.services.medicine_service.MedicineRepository", FakeMedicineRepository)
-    def test_post_medicine_saves_mongo_when_blockchain_sync_fails(self, _chain):
+    def test_post_medicine_queues_blockchain_job_when_enabled(self):
         self.client.force_authenticate(user=self.user)
 
         response = self.client.post(
@@ -610,11 +658,16 @@ class MedicineApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["message"], "Medicine added, but blockchain sync failed")
+        self.assertEqual(response.data["message"], "Medicine added; blockchain sync queued")
         self.assertEqual(len(FakeMedicineRepository.created_payloads), 1)
+        self.assertEqual(FakeBlockchainJobService.enqueued[0]["job_type"], "create_lot")
         self.assertEqual(
             FakeMedicineRepository.updated_payloads[0]["data"]["blockchain_sync_status"],
-            "failed",
+            "pending",
+        )
+        self.assertEqual(
+            FakeMedicineRepository.updated_payloads[0]["data"]["blockchain_job_id"],
+            "job-create",
         )
 
     @patch("medicine.services.medicine_service.MedicineRepository", FakeMedicineRepository)
@@ -902,13 +955,10 @@ class MedicineApiTests(TestCase):
         self.assertEqual(saved["medicine_id"], MEDICINE["_id"])
 
     @override_settings(BLOCKCHAIN_ENABLED=True)
-    @patch(
-        "medicine.services.record_service.record_status_on_chain",
-        side_effect=BlockchainTransactionError("chain down"),
-    )
+    @patch("medicine.services.record_service.BlockchainJobService", FakeBlockchainJobService)
     @patch("medicine.services.record_service.MedicineRecordRepository", FakeMedicineRecordRepository)
     @patch("medicine.services.record_service.MedicineRepository", FakeMedicineRepository)
-    def test_post_record_saves_mongo_when_blockchain_sync_fails(self, *_mocks):
+    def test_post_record_queues_blockchain_job_when_enabled(self, *_mocks):
         self.client.force_authenticate(user=self.pharmacy_user)
 
         response = self.client.post(
@@ -922,27 +972,25 @@ class MedicineApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["message"], "Record added, but blockchain sync failed")
+        self.assertEqual(response.data["message"], "Record added; blockchain sync queued")
         self.assertEqual(len(FakeMedicineRecordRepository.created_payloads), 1)
+        self.assertEqual(FakeBlockchainJobService.enqueued[0]["job_type"], "record_status")
         self.assertEqual(
             FakeMedicineRecordRepository.updated_payloads[0]["data"]["blockchain_sync_status"],
-            "failed",
+            "pending",
+        )
+        self.assertEqual(
+            FakeMedicineRecordRepository.updated_payloads[0]["data"]["blockchain_job_id"],
+            "job-record",
         )
         self.assertNotIn("status", FakeMedicineRepository.updated_payloads[0]["data"])
         self.assertNotIn("location", FakeMedicineRepository.updated_payloads[0]["data"])
 
     @override_settings(BLOCKCHAIN_ENABLED=True)
-    @patch(
-        "medicine.services.record_service.record_status_on_chain",
-        return_value={
-            "tx_hash": "0xinspect",
-            "lot_id": 1,
-            "stage_text": "Recalled",
-        },
-    )
+    @patch("medicine.services.record_service.BlockchainJobService", FakeBlockchainJobService)
     @patch("medicine.services.record_service.MedicineRecordRepository", FakeMedicineRecordRepository)
     @patch("medicine.services.record_service.MedicineRepository", FakeMedicineRepository)
-    def test_post_record_uses_chain_stage_as_synced_status(self, *_mocks):
+    def test_post_record_does_not_advance_current_status_until_job_confirms(self, *_mocks):
         self.client.force_authenticate(user=self.inspector_user)
 
         response = self.client.post(
@@ -957,15 +1005,9 @@ class MedicineApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["data"]["status"], "Recalled")
-        self.assertEqual(
-            FakeMedicineRecordRepository.updated_payloads[0]["data"]["status"],
-            "Recalled",
-        )
-        self.assertEqual(
-            FakeMedicineRepository.updated_payloads[0]["data"]["status"],
-            "Recalled",
-        )
+        self.assertEqual(response.data["data"]["blockchain_sync_status"], "pending")
+        self.assertNotIn("status", FakeMedicineRepository.updated_payloads[0]["data"])
+        self.assertNotIn("quality_status", FakeMedicineRepository.updated_payloads[0]["data"])
 
     @override_settings(BLOCKCHAIN_ENABLED=True)
     @patch("medicine.services.record_service.MedicineRecordRepository", FakeMedicineRecordRepository)
@@ -1005,6 +1047,77 @@ class MedicineApiTests(TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.data["message"], "Batch not found")
         self.assertEqual(FakeMedicineRecordRepository.created_payloads, [])
+
+
+class BlockchainJobServiceTests(TestCase):
+    def test_record_status_job_updates_record_and_medicine_after_chain_success(self):
+        job_repository = FakeBlockchainJobRepository([
+            {
+                "_id": "job-record",
+                "job_type": "record_status",
+                "medicine_id": MEDICINE["_id"],
+                "record_id": RECORD["_id"],
+                "payload": {
+                    "medicine": {**MEDICINE, "blockchain_lot_id": 1},
+                    "record": {**RECORD, "status": "Delivered", "batch_number": "BATCH001"},
+                },
+            }
+        ])
+        medicine_repository = MagicMock()
+        medicine_repository.find_by_batch_number.return_value = {
+            **MEDICINE,
+            "blockchain_lot_id": 1,
+        }
+        record_repository = MagicMock()
+        blockchain_service = MagicMock()
+        blockchain_service.receive_at_pharmacy.return_value = {
+            "tx_hash": "0xdelivered",
+            "lot_id": 1,
+            "stage_text": "Delivered",
+        }
+
+        payload = BlockchainJobService(
+            job_repository=job_repository,
+            medicine_repository=medicine_repository,
+            record_repository=record_repository,
+            blockchain_service=blockchain_service,
+        ).process_pending()
+
+        self.assertEqual(payload["synced"], 1)
+        record_repository.update_by_id.assert_called_once()
+        medicine_repository.update_by_id.assert_called_once()
+        medicine_update = medicine_repository.update_by_id.call_args.args[1]
+        self.assertEqual(medicine_update["status"], "Delivered")
+        self.assertEqual(medicine_update["blockchain_sync_status"], "synced")
+        self.assertEqual(job_repository.synced[0]["id"], "job-record")
+
+
+class BlockchainReconciliationServiceTests(TestCase):
+    def test_reconcile_status_events_updates_current_medicine_state(self):
+        event_repository = MagicMock()
+        event_repository.find_events.return_value = [
+            {
+                "event_name": "CapNhatTrangThai",
+                "medicine_id": MEDICINE["_id"],
+                "batch_number": "BATCH001",
+                "blockchain_lot_id": 1,
+                "stage_text": "Delivered",
+                "tx_hash": "0xdelivered",
+            }
+        ]
+        medicine_repository = MagicMock()
+
+        payload = BlockchainReconciliationService(
+            event_repository=event_repository,
+            medicine_repository=medicine_repository,
+        ).reconcile_status_events()
+
+        self.assertEqual(payload["updated"], 1)
+        medicine_repository.update_by_id.assert_called_once()
+        update = medicine_repository.update_by_id.call_args.args[1]
+        self.assertEqual(update["status"], "Delivered")
+        self.assertEqual(update["blockchain_hash"], "0xdelivered")
+        self.assertEqual(update["blockchain_sync_status"], "synced")
 
 
 class SyncAuditServiceTests(TestCase):

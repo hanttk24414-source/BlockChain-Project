@@ -68,14 +68,16 @@ MongoDB is the primary data store. Blockchain sync status can be:
 
 ```text
 disabled
+pending
 synced
 failed
 skipped
 ```
 
 - `disabled`: `BLOCKCHAIN_ENABLED=False`, data is stored only in MongoDB.
+- `pending`: MongoDB data was saved and a blockchain job is waiting for worker processing.
 - `synced`: MongoDB data was saved and the blockchain transaction succeeded.
-- `failed`: MongoDB data was saved, but blockchain transaction failed.
+- `failed`: MongoDB data was saved, but the queued blockchain transaction failed.
 - `skipped`: record status has no matching smart contract action.
 
 ## MongoDB Document Contracts
@@ -434,15 +436,16 @@ When blockchain sync is enabled, `Recalled` maps to `thuHoiLoThuoc` and
 requires a reason of at least 10 characters. `Cancelled` maps to `huyLoThuoc`
 and can only cancel a newly created lot before production; its reason must be
 at least 5 characters. If an `Inspected` record fails quality inspection, the
-contract moves the lot to `Recalled`, and backend stores that chain stage as
-the synced status.
+contract moves the lot to `Recalled`; backend stores that chain stage after the
+queued blockchain job succeeds.
 
 When blockchain sync is enabled, write role checks follow the smart contract:
 `Produced` and `Cancelled` require `manufacturer`, `Inspected` requires
 `inspector`, `InTransit` requires `logistics`, and `Delivered`/`Sold` require
 `pharmacy`. `Recalled` requires the role that currently owns the lot stage. If
-a blockchain transaction fails, backend marks sync as `failed` but does not
-advance the medicine's current status to the rejected stage.
+blockchain is enabled, the request returns `pending`; the worker later marks
+sync as `synced`, `failed`, or `skipped`. The medicine's current status is not
+advanced until the worker confirms the chain transaction.
 
 ### Records By Medicine ID
 
@@ -579,6 +582,7 @@ Response from the current local MongoDB demo state:
     "summary": {
       "total": 20,
       "disabled": 20,
+      "pending": 0,
       "synced": 0,
       "failed": 0,
       "skipped": 0,
@@ -699,13 +703,28 @@ Sync all supported smart-contract events into MongoDB:
 python manage.py sync_blockchain_events --max-chunks 100
 python manage.py sync_blockchain_events --dry-run --max-chunks 10
 python manage.py listen_blockchain_events --poll-interval 15 --max-chunks 100
+python manage.py reconcile_blockchain_events --limit 1000
 ```
+
+Process queued blockchain write jobs:
+
+```bash
+python manage.py process_blockchain_jobs --once --limit 20
+python manage.py process_blockchain_jobs --poll-interval 10 --limit 20
+```
+
+When `BLOCKCHAIN_ENABLED=True`, write APIs return quickly with
+`blockchain_sync_status: "pending"`. The worker sends the real transaction and
+updates MongoDB after the transaction receipt succeeds.
 
 The sync starts at `BLOCKCHAIN_DEPLOYMENT_BLOCK`, scans in ranges controlled by
 `BLOCKCHAIN_EVENT_CHUNK_SIZE`, and saves its checkpoint in
 `blockchain_sync_state`. Events are stored in `blockchain_hashes` with
 `event_uid = tx_hash:log_index`, so reruns are idempotent. The listener command
 keeps polling for new confirmed blocks until stopped with `Ctrl+C`.
+`reconcile_blockchain_events` reads already persisted `CapNhatTrangThai` events
+and updates the current medicine state. It does not change the stored emit
+history.
 
 Supported events:
 
@@ -737,6 +756,6 @@ blockchain events. Each history item includes `source: backend` or
 - Use `batch_number` for QR routes, for example `/qr/BATCH001`.
 - The frontend should call `GET /api/batches/BATCH001/qr/` for public QR display.
 - Send `Authorization: Bearer <access_token>` for write APIs.
-- `manufacturer`, `regulator`, and `admin` can create/update/delete medicines.
+- `manufacturer` and `admin` can create/update/delete medicines.
 - All configured roles can create medicine history records.
 - Do not call MongoDB directly from frontend.

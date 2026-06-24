@@ -13,6 +13,11 @@ from web3 import Web3
 
 from .auth_utils import user_roles
 from .constants import USER_ROLES
+from .services.blockchain_service import (
+    BlockchainConfigError,
+    BlockchainService,
+    BlockchainTransactionError,
+)
 
 
 ROLE_WALLET_SETTINGS = {
@@ -92,7 +97,34 @@ def role_wallet_mapping():
 
 
 def role_for_wallet(wallet):
-    return role_wallet_mapping().get(wallet.lower())
+    source = str(getattr(settings, "WALLET_AUTH_ROLE_SOURCE", "contract")).lower()
+    if source not in {"contract", "env", "hybrid"}:
+        source = "contract"
+
+    if source in {"contract", "hybrid"}:
+        try:
+            role_config = BlockchainService().role_for_wallet(wallet)
+        except (BlockchainConfigError, BlockchainTransactionError, ValueError, TypeError):
+            if source == "contract":
+                raise serializers.ValidationError(
+                    "Cannot verify wallet role on smart contract"
+                )
+        except Exception:
+            if source == "contract":
+                raise serializers.ValidationError(
+                    "Cannot verify wallet role on smart contract"
+                )
+        else:
+            if role_config:
+                return role_config
+
+    if source in {"env", "hybrid"}:
+        role_config = role_wallet_mapping().get(wallet.lower())
+        if role_config:
+            role_config["source"] = "env"
+            return role_config
+
+    return None
 
 
 def wallet_login_message(wallet, nonce, issued_at):
@@ -157,6 +189,7 @@ class WalletNonceSerializer(serializers.Serializer):
                 "nonce": nonce,
                 "wallet": wallet,
                 "role": role_config["role"],
+                "role_source": role_config.get("source", "unknown"),
                 "issued_at": issued_at,
             },
             timeout=expires_in,
@@ -164,6 +197,7 @@ class WalletNonceSerializer(serializers.Serializer):
         return {
             "wallet": wallet,
             "role": role_config["role"],
+            "role_source": role_config.get("source", "unknown"),
             "message": message,
             "nonce": nonce,
             "expires_in": expires_in,
@@ -207,6 +241,7 @@ class WalletLoginSerializer(serializers.Serializer):
         payload.update({
             "wallet": wallet,
             "role": role_config["role"],
+            "role_source": role_config.get("source", "unknown"),
             "auth_method": "wallet",
         })
         return payload

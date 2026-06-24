@@ -32,6 +32,11 @@ class Command(BaseCommand):
             default=None,
             help="Maximum chunks to scan in this run.",
         )
+        parser.add_argument(
+            "--quiet-if-idle",
+            action="store_true",
+            help="Do not print anything when no events were found or written.",
+        )
 
     def handle(self, *args, **options):
         to_block = self._parse_to_block(options["to_block"])
@@ -46,14 +51,15 @@ class Command(BaseCommand):
         except Exception as exc:
             raise CommandError(f"Cannot sync blockchain events: {exc}") from exc
 
-        self.stdout.write(
-            "Blockchain event sync completed: "
-            f"from_block={payload['from_block']}, to_block={payload['to_block']}, "
-            f"fetched={payload['fetched']}, created={payload['created']}, "
-            f"existing={payload['existing']}, unmatched_lots={payload['unmatched_lots']}, "
-            f"chunks={payload['chunks']}, last_scanned={payload['last_scanned_block']}, "
-            f"dry_run={payload['dry_run']}."
-        )
+        if not options["quiet_if_idle"] or self._has_activity(payload):
+            self.stdout.write(
+                "Blockchain event sync completed: "
+                f"from_block={payload['from_block']}, to_block={payload['to_block']}, "
+                f"fetched={payload['fetched']}, created={payload['created']}, "
+                f"existing={payload['existing']}, unmatched_lots={payload['unmatched_lots']}, "
+                f"chunks={payload['chunks']}, last_scanned={payload['last_scanned_block']}, "
+                f"dry_run={payload['dry_run']}."
+            )
 
     def _parse_to_block(self, value):
         if value == "latest":
@@ -62,3 +68,9 @@ class Command(BaseCommand):
             return int(value)
         except (TypeError, ValueError) as exc:
             raise CommandError("--to-block must be an integer or 'latest'.") from exc
+
+    def _has_activity(self, payload):
+        return any(
+            payload.get(field, 0)
+            for field in ("fetched", "created", "existing", "unmatched_lots")
+        )

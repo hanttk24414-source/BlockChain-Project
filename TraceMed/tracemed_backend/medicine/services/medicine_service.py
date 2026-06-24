@@ -3,12 +3,8 @@ from pymongo.errors import DuplicateKeyError
 
 from ..constants import DEFAULT_MEDICINE_STATUS
 from ..repository import MedicineRepository
-from .blockchain_service import (
-    BlockchainConfigError,
-    BlockchainTransactionError,
-    create_lot_on_chain,
-    is_blockchain_enabled,
-)
+from .blockchain_job_service import BlockchainJobService
+from .blockchain_service import is_blockchain_enabled
 from .results import ServiceResult
 
 
@@ -28,7 +24,10 @@ class MedicineService:
         data = dict(validated_data)
         data.setdefault("status", DEFAULT_MEDICINE_STATUS)
         data.setdefault("blockchain_hash", "")
-        data.setdefault("blockchain_sync_status", "disabled")
+        data.setdefault(
+            "blockchain_sync_status",
+            "pending" if is_blockchain_enabled() else "disabled",
+        )
         data.setdefault("blockchain_error", "")
         data["timestamp"] = timezone.now()
 
@@ -53,29 +52,18 @@ class MedicineService:
         if not is_blockchain_enabled():
             return ServiceResult(response_data, "Medicine added successfully")
 
-        try:
-            blockchain_result = create_lot_on_chain(data)
-        except (BlockchainConfigError, BlockchainTransactionError) as exc:
-            blockchain_update = {
-                "blockchain_sync_status": "failed",
-                "blockchain_error": str(exc),
-            }
-            self.repository.update_by_id(medicine_id, blockchain_update)
-            response_data.update(blockchain_update)
-            return ServiceResult(
-                response_data,
-                "Medicine added, but blockchain sync failed",
-            )
-
+        job_id = BlockchainJobService(medicine_repository=self.repository).enqueue_create_lot(
+            medicine_id,
+            data,
+        )
         blockchain_update = {
-            "blockchain_hash": blockchain_result["tx_hash"],
-            "blockchain_lot_id": blockchain_result["lot_id"],
-            "blockchain_sync_status": "synced",
+            "blockchain_sync_status": "pending",
             "blockchain_error": "",
+            "blockchain_job_id": job_id,
         }
         self.repository.update_by_id(medicine_id, blockchain_update)
         response_data.update(blockchain_update)
-        return ServiceResult(response_data, "Medicine added successfully")
+        return ServiceResult(response_data, "Medicine added; blockchain sync queued")
 
     def _duplicate_message(self, exc):
         key_pattern = (getattr(exc, "details", None) or {}).get("keyPattern", {})

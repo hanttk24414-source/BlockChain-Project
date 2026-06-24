@@ -84,6 +84,13 @@ ROLE_ACTIVATE_FUNCTIONS = {
     "pharmacy": "kichHoatLaiRoleNhaThuoc",
 }
 
+ROLE_LOOKUP_FUNCTIONS = {
+    "manufacturer": ("idNhaSanXuat", "nhaSanXuats"),
+    "inspector": ("idDonViKiemDinh", "donViKiemDinhs"),
+    "logistics": ("idDonViVanChuyen", "donViVanChuyens"),
+    "pharmacy": ("idNhaThuoc", "nhaThuocs"),
+}
+
 FAILED_QUALITY_STATUSES = {
     "failed",
     "fail",
@@ -481,6 +488,37 @@ class BlockchainService:
         raise BlockchainTransactionError(
             f"Blockchain system roles are not ready: missing {missing}"
         )
+
+    def role_for_wallet(self, wallet_address):
+        contract = self.get_contract()
+        wallet = Web3.to_checksum_address(wallet_address)
+
+        owner = Web3.to_checksum_address(contract.functions.ChuSoHuu().call())
+        if wallet.lower() == owner.lower():
+            return {
+                "role": "admin",
+                "wallet_address": wallet,
+                "role_id": None,
+                "active": True,
+                "source": "contract",
+            }
+
+        for role, (id_function_name, record_function_name) in ROLE_LOOKUP_FUNCTIONS.items():
+            role_id = int(getattr(contract.functions, id_function_name)(wallet).call())
+            if role_id <= 0:
+                continue
+            role_record = getattr(contract.functions, record_function_name)(role_id).call()
+            active = bool(role_record[2])
+            if active:
+                return {
+                    "role": role,
+                    "wallet_address": wallet,
+                    "role_id": role_id,
+                    "active": active,
+                    "source": "contract",
+                }
+
+        return None
 
     def get_stage_text(self, contract_lothuoc_id):
         return self.get_batch(contract_lothuoc_id)["stage_text"]

@@ -1,4 +1,5 @@
 from bson.objectid import ObjectId
+from django.conf import settings
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -58,6 +59,31 @@ def _history_sort_key(item):
         return float(timestamp)
     except (TypeError, ValueError):
         return float(item.get("block_number") or 0)
+
+
+def _etherscan_tx_url(tx_hash):
+    if not tx_hash:
+        return None
+    return f"{settings.ETHERSCAN_BASE_URL.rstrip('/')}/tx/{tx_hash}"
+
+
+def _etherscan_address_url(address):
+    if not address:
+        return None
+    return f"{settings.ETHERSCAN_BASE_URL.rstrip('/')}/address/{address}"
+
+
+def _blockchain_verification_payload(medicine):
+    sync_status = medicine.get("blockchain_sync_status") or "disabled"
+    tx_hash = medicine.get("blockchain_hash")
+    lot_id = medicine.get("blockchain_lot_id")
+    return {
+        "sync_status": sync_status,
+        "has_tx": bool(tx_hash),
+        "has_lot_id": lot_id not in ("", None),
+        "tx_url": _etherscan_tx_url(tx_hash),
+        "contract_url": _etherscan_address_url(settings.CONTRACT_ADDRESS),
+    }
 
 
 @api_view(["GET", "POST"])
@@ -263,6 +289,10 @@ def batch_qr(request, batch_number):
         "blockchain_hash": medicine.get("blockchain_hash"),
         "blockchain_lot_id": medicine.get("blockchain_lot_id"),
         "blockchain_sync_status": medicine.get("blockchain_sync_status"),
+        "blockchain_job_id": medicine.get("blockchain_job_id"),
+        "blockchain_tx_url": _etherscan_tx_url(medicine.get("blockchain_hash")),
+        "contract_url": _etherscan_address_url(settings.CONTRACT_ADDRESS),
+        "blockchain_verification": _blockchain_verification_payload(medicine),
     })
 
 
@@ -271,6 +301,9 @@ def blockchain_status(request):
     service = BlockchainService()
     payload = service.status()
     payload["blockchain_enabled"] = is_blockchain_enabled()
+    if "admin" not in user_roles(request.user):
+        payload.pop("private_key_set", None)
+        payload.pop("role_private_keys_set", None)
     return success_response(payload)
 
 

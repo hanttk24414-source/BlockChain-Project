@@ -147,6 +147,13 @@ class BaseMongoRepository:
     def find_one(self, query, projection=None):
         return self._normalize_document(self.collection.find_one(query, projection))
 
+    def find_by_id(self, document_id, projection=None):
+        try:
+            object_id = ObjectId(document_id)
+        except Exception:
+            object_id = document_id
+        return self.find_one({"_id": object_id}, projection)
+
     def find_page_by_id(self, query=None, limit=DEFAULT_PAGE_LIMIT, cursor=None, projection=None):
         page_limit = normalize_page_limit(limit)
         page_query = dict(query or {})
@@ -594,4 +601,71 @@ class BlockchainSyncStateRepository(BaseMongoRepository):
                 },
             },
             upsert=True,
+        )
+
+
+class BlockchainJobRepository(BaseMongoRepository):
+    collection_name = "blockchain_jobs"
+
+    def create_indexes(self):
+        return [
+            self.collection.create_index("status", name="idx_blockchain_jobs_status"),
+            self.collection.create_index("job_type", name="idx_blockchain_jobs_type"),
+            self.collection.create_index(
+                [("status", ASCENDING), ("created_at", ASCENDING), ("_id", ASCENDING)],
+                name="idx_blockchain_jobs_status_created_at_id",
+            ),
+            self.collection.create_index("medicine_id", name="idx_blockchain_jobs_medicine_id"),
+            self.collection.create_index("record_id", name="idx_blockchain_jobs_record_id"),
+        ]
+
+    def enqueue(self, job_type, payload, medicine_id=None, record_id=None):
+        return self.create({
+            "job_type": job_type,
+            "payload": dict(payload or {}),
+            "medicine_id": str(medicine_id or ""),
+            "record_id": str(record_id or ""),
+            "status": "pending",
+            "attempts": 0,
+            "last_error": "",
+        })
+
+    def find_pending(self, limit=20):
+        return self.find_all(
+            {"status": "pending"},
+            limit=normalize_page_limit(limit, default=20, maximum=100),
+            sort=[("created_at", ASCENDING), ("_id", ASCENDING)],
+        )
+
+    def mark_processing(self, job_id):
+        return self.update_by_id(job_id, {
+            "status": "processing",
+            "started_at": timezone.now(),
+        })
+
+    def mark_synced(self, job_id, result=None):
+        return self.update_by_id(job_id, {
+            "status": "synced",
+            "result": dict(result or {}),
+            "finished_at": timezone.now(),
+            "last_error": "",
+        })
+
+    def mark_failed(self, job_id, error, retry=False):
+        status = "pending" if retry else "failed"
+        try:
+            object_id = ObjectId(job_id)
+        except Exception:
+            object_id = job_id
+        return self.collection.update_one(
+            {"_id": object_id},
+            {
+                "$set": {
+                    "status": status,
+                    "last_error": str(error),
+                    "finished_at": timezone.now() if not retry else None,
+                    "updated_at": timezone.now(),
+                },
+                "$inc": {"attempts": 1},
+            },
         )

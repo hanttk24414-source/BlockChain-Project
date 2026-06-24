@@ -13,6 +13,7 @@ DEFAULT_MEDICINE_STATUS = "Created"
 
 BLOCKCHAIN_SYNC_STATUSES = (
     "disabled",
+    "pending",
     "synced",
     "failed",
     "skipped",
@@ -56,6 +57,7 @@ MEDICINE_DOCUMENT_SCHEMA = {
         "blockchain_lot_id": "integer, optional",
         "blockchain_sync_status": f"string, one of {BLOCKCHAIN_SYNC_STATUSES}",
         "blockchain_error": "string, optional",
+        "blockchain_job_id": "string(ObjectId from blockchain_jobs), optional",
         "timestamp": "datetime",
         "created_at": "datetime",
         "updated_at": "datetime",
@@ -86,6 +88,7 @@ RECORD_DOCUMENT_SCHEMA = {
         "blockchain_lot_id": "integer, optional",
         "blockchain_sync_status": f"string, one of {BLOCKCHAIN_SYNC_STATUSES}",
         "blockchain_error": "string, optional",
+        "blockchain_job_id": "string(ObjectId from blockchain_jobs), optional",
         "note": "string, optional",
         "created_at": "datetime",
         "updated_at": "datetime",
@@ -94,17 +97,15 @@ RECORD_DOCUMENT_SCHEMA = {
 
 USER_ROLES = (
     "admin",
-    "regulator",
     "manufacturer",
     "inspector",
     "logistics",
     "pharmacy",
 )
 
-WRITE_MEDICINE_ROLES = ("admin", "regulator", "manufacturer")
+WRITE_MEDICINE_ROLES = ("admin", "manufacturer")
 WRITE_RECORD_ROLES = (
     "admin",
-    "regulator",
     "manufacturer",
     "inspector",
     "logistics",

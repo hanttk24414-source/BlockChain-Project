@@ -19,6 +19,7 @@ db.sqlite3
 
 # Logs and local tooling
 *.log
+blockchain_worker_logs/
 .pytest_cache/
 .coverage
 htmlcov/

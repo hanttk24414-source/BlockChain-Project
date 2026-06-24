@@ -6,7 +6,7 @@ from .blockchain_service import (
 )
 
 
-SYNC_STATUS_KEYS = ("disabled", "synced", "failed", "skipped", "unknown")
+SYNC_STATUS_KEYS = ("disabled", "pending", "synced", "failed", "skipped", "unknown")
 PROBLEM_AUDIT_STATUSES = {
     "sync_failed",
     "missing_lot_id",
@@ -26,6 +26,7 @@ class SyncAuditService:
         summary = {
             "total": len(medicines),
             "disabled": 0,
+            "pending": 0,
             "synced": 0,
             "failed": 0,
             "skipped": 0,
@@ -101,7 +102,7 @@ class SyncAuditService:
     def _local_audit_status(self, sync_status):
         if sync_status == "failed":
             return "sync_failed"
-        if sync_status in {"disabled", "skipped"}:
+        if sync_status in {"disabled", "pending", "skipped"}:
             return sync_status
         if sync_status == "unknown":
             return "unknown"

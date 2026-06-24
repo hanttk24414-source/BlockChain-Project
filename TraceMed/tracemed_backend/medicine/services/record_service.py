@@ -1,12 +1,8 @@
 from django.utils import timezone
 
 from ..repository import MedicineRecordRepository, MedicineRepository
-from .blockchain_service import (
-    BlockchainConfigError,
-    BlockchainTransactionError,
-    is_blockchain_enabled,
-    record_status_on_chain,
-)
+from .blockchain_job_service import BlockchainJobService
+from .blockchain_service import is_blockchain_enabled
 from .results import ServiceResult
 
 
@@ -37,6 +33,7 @@ CURRENT_STATE_FIELDS = (
     "blockchain_lot_id",
     "blockchain_sync_status",
     "blockchain_error",
+    "blockchain_job_id",
 )
 
 
@@ -78,7 +75,10 @@ class RecordService:
             data["medicine_name"] = medicine.get("name", "")
         if data.get("blockchain_lot_id") is None:
             data["blockchain_lot_id"] = medicine.get("blockchain_lot_id")
-        data.setdefault("blockchain_sync_status", "disabled")
+        data.setdefault(
+            "blockchain_sync_status",
+            "pending" if is_blockchain_enabled() else "disabled",
+        )
         data.setdefault("blockchain_error", "")
         data["timestamp"] = timezone.now()
 
@@ -89,38 +89,19 @@ class RecordService:
             self._update_medicine_current_state(medicine_id, data)
             return ServiceResult(response_data, "Record added successfully")
 
-        try:
-            blockchain_result = record_status_on_chain(medicine, data)
-        except (BlockchainConfigError, BlockchainTransactionError) as exc:
-            blockchain_update = {
-                "blockchain_sync_status": "failed",
-                "blockchain_error": str(exc),
-            }
-            self.record_repository.update_by_id(record_id, blockchain_update)
-            self._update_medicine_current_state(medicine_id, blockchain_update)
-            response_data.update(blockchain_update)
-            return ServiceResult(
-                response_data,
-                "Record added, but blockchain sync failed",
-            )
-
-        if blockchain_result:
-            blockchain_update = {
-                "blockchain_hash": blockchain_result["tx_hash"],
-                "blockchain_lot_id": blockchain_result["lot_id"],
-                "blockchain_sync_status": "synced",
-                "blockchain_error": "",
-            }
-            if blockchain_result.get("stage_text"):
-                blockchain_update["status"] = blockchain_result["stage_text"]
-            self._update_record_and_medicine(record_id, medicine_id, data, blockchain_update)
-            response_data.update(blockchain_update)
-        else:
-            blockchain_update = {"blockchain_sync_status": "skipped"}
-            self._update_record_and_medicine(record_id, medicine_id, data, blockchain_update)
-            response_data.update(blockchain_update)
-
-        return ServiceResult(response_data, "Record added successfully")
+        job_id = BlockchainJobService(
+            medicine_repository=self.medicine_repository,
+            record_repository=self.record_repository,
+        ).enqueue_record_status(medicine_id, record_id, medicine, data)
+        blockchain_update = {
+            "blockchain_sync_status": "pending",
+            "blockchain_error": "",
+            "blockchain_job_id": job_id,
+        }
+        self.record_repository.update_by_id(record_id, blockchain_update)
+        self._update_medicine_current_state(medicine_id, blockchain_update)
+        response_data.update(blockchain_update)
+        return ServiceResult(response_data, "Record added; blockchain sync queued")
 
     def _validate_actor_role(self, record_data, medicine, actor_roles):
         if not is_blockchain_enabled() or actor_roles is None:

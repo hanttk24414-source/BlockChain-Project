@@ -2,6 +2,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from medicine.repository import (
     BlockchainHashRepository,
+    BlockchainJobRepository,
     BlockchainSyncStateRepository,
     MedicineRecordRepository,
     MedicineRepository,
@@ -17,6 +18,7 @@ class Command(BaseCommand):
             MedicineRecordRepository(),
             BlockchainHashRepository(),
             BlockchainSyncStateRepository(),
+            BlockchainJobRepository(),
         )
 
         try:

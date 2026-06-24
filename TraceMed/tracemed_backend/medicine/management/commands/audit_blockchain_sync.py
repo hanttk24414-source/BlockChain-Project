@@ -34,7 +34,8 @@ class Command(BaseCommand):
         self.stdout.write(
             "Summary: "
             f"total={summary['total']}, synced={summary['synced']}, "
-            f"failed={summary['failed']}, disabled={summary['disabled']}, "
+            f"pending={summary['pending']}, failed={summary['failed']}, "
+            f"disabled={summary['disabled']}, "
             f"skipped={summary['skipped']}, ok={summary['ok']}, "
             f"mismatch={summary['status_mismatch']}, "
             f"chain_read_failed={summary['chain_read_failed']}"
