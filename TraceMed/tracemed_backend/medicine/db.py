@@ -1,10 +1,12 @@
 import os
+from pathlib import Path
 
 from django.conf import settings
 from dotenv import load_dotenv
 from pymongo import MongoClient, errors
 
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BASE_DIR / ".env")
 
 _client = None
 _db = None
@@ -20,6 +22,7 @@ def get_mongo_db_name():
         or os.getenv("MONGO_DB_NAME")
         or getattr(settings, "MONGO_DB_NAME", "tracemed")
     )
+
 
 def get_client():
     global _client, _db

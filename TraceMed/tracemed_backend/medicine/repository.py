@@ -2,6 +2,7 @@ import base64
 import json
 import re
 import unicodedata
+from datetime import timedelta
 
 from bson import ObjectId
 from django.utils.dateparse import parse_datetime
@@ -637,10 +638,29 @@ class BlockchainJobRepository(BaseMongoRepository):
             sort=[("created_at", ASCENDING), ("_id", ASCENDING)],
         )
 
+    def reset_stale_processing(self, older_than_minutes=30):
+        cutoff = timezone.now() - timedelta(minutes=max(1, int(older_than_minutes)))
+        result = self.collection.update_many(
+            {
+                "status": "processing",
+                "started_at": {"$lt": cutoff},
+            },
+            {
+                "$set": {
+                    "status": "pending",
+                    "last_error": "Recovered stale processing job.",
+                    "updated_at": timezone.now(),
+                },
+                "$unset": {"started_at": ""},
+            },
+        )
+        return result.modified_count
+
     def mark_processing(self, job_id):
         return self.update_by_id(job_id, {
             "status": "processing",
             "started_at": timezone.now(),
+            "updated_at": timezone.now(),
         })
 
     def mark_synced(self, job_id, result=None):

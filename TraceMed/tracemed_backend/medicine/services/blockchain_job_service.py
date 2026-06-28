@@ -1,7 +1,5 @@
 from ..repository import BlockchainJobRepository, MedicineRecordRepository, MedicineRepository
 from .blockchain_service import (
-    BlockchainConfigError,
-    BlockchainTransactionError,
     create_lot_on_chain,
     record_status_on_chain,
 )
@@ -56,12 +54,17 @@ class BlockchainJobService:
             record_id=record_id,
         )
 
-    def process_pending(self, limit=20):
+    def process_pending(self, limit=20, recover_stale_minutes=None):
+        recovered = 0
+        if recover_stale_minutes and hasattr(self.job_repository, "reset_stale_processing"):
+            recovered = self.job_repository.reset_stale_processing(recover_stale_minutes)
+
         jobs = self.job_repository.find_pending(limit=limit)
         summary = {
             "processed": 0,
             "synced": 0,
             "failed": 0,
+            "recovered": recovered,
             "jobs": [],
         }
         for job in jobs:
@@ -86,13 +89,7 @@ class BlockchainJobService:
                 result = self._process_record_status(job)
             else:
                 raise UnknownBlockchainJob(f"Unknown blockchain job: {job.get('job_type')}")
-        except (
-            BlockchainConfigError,
-            BlockchainTransactionError,
-            UnknownBlockchainJob,
-            TypeError,
-            ValueError,
-        ) as exc:
+        except Exception as exc:
             self._mark_target_failed(job, exc)
             self.job_repository.mark_failed(job_id, exc)
             return {
